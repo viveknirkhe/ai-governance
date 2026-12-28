@@ -1,0 +1,166 @@
+# AI Governance
+
+Anyone in the company can propose using AI in an existing application, system or service. An application can have many AI use cases. Each use case is its own proposal and gets its own RACI team that reviews, edits and decides on it. Every action is recorded.
+
+- `backend/`: Django REST Framework API, MySQL, and an email worker
+- `frontend/`: React, TypeScript and Vite
+
+## How a proposal moves
+
+| Stage | Who acts | What happens next |
+|---|---|---|
+| Draft | Proposer | Fills in the proposal and suggests a RACI team. Nobody else can see it. |
+| Awaiting team | Governance administrator | Confirms or changes the team, or sends the proposal back. The team is emailed once confirmed. |
+| In review | Responsible and Consulted | Each submits a review. Responsible people and the proposer can also edit. |
+| In review | Accountable | Approves once every review is in. Can reject or request changes at any time. |
+| Changes requested | Proposer or Responsible | Edits and resubmits. It goes straight back to the same team. |
+| Approved, Rejected, Withdrawn | Nobody | Final. |
+
+Rules worth knowing:
+
+- Every proposal is started from an application's page and covers one use case. Use cases for the same application are reviewed and approved separately.
+- An application's page and totals include only the proposals that person is allowed to see.
+- Anyone can add an application. It shows as unverified until a governance administrator checks it. Retired applications keep their proposals but can't get new ones.
+- Each team has exactly one Accountable person and at least one Responsible person. Each person has one role.
+- Proposers can't review or approve their own proposal, so they can't be on its team. They take part as a contributor: they can edit it, comment, and reply to reviews and decisions.
+- During review, changing anything except the title, department or category creates a new version, and everyone must review again.
+- Once submitted, a proposal can be seen by its proposer and by administrators of either kind. Its RACI team can see it from the moment the team is confirmed. Nobody else can.
+- A governance administrator may confirm the team on their own proposal.
+- A comment from the proposer is emailed to the Responsible, Accountable and Consulted people. Other comments are emailed to the proposer, and replies to everyone in that thread.
+- A comment (not a reply) can be about one section of the proposal, and stays open until it is answered. The proposer and Responsible members can resolve it, or reject it with a reason. Whoever wrote it can resolve it too, and can reopen it if they disagree with how it was handled. Each of these is added to the comment's thread, emailed to the people in it, and recorded in the history. Once a proposal is decided or withdrawn, its comments stay as they were left.
+- After approval, the proposer or a Responsible member reports each stage in order: development complete, test deployment complete, then production deployment complete. Each is emailed to the team and recorded in the history, and compliance tools review the use case at each one. Development complete needs the commit, branch, tag or pull request to check. It also needs the application's source repository. Test deployment needs its test deployment URL, and production deployment its production deployment URL. If the application doesn't have them yet, they are asked for there and saved on the application. Approved counts on the applications include these later stages.
+- Each application keeps its source repository and its test and production deployment URLs, which compliance tools use. Anyone can give them when adding an application. After that, only governance administrators can change them, except that a missing one can be filled in while reporting a stage.
+- Open comments are shown in the section they are about, on the proposal and while editing it. The proposer and Responsible members see "Answer open comments" in My actions, and the Accountable person sees how many are still open when deciding. Open comments don't block a decision.
+
+- Each proposal lists its data sources (SharePoint sites and folders, databases and outside URLs), or confirms it uses none. When approving, the Accountable person approves or excludes each data source and gives a reason for each exclusion. The approved sources are stored with the proposal, ready for the controls that will enforce them.
+- Each proposal chooses an AI model from the CIO team's approved list, or "any approved model".
+- For each of the four content risks, the CIO team sets the strictest level each model has passed in internal testing. A proposal can use a model only if the model's level is the same as or stricter than the proposal's for every risk. Untested models can't be used. This is checked on submission, on edits after that, and again on approval, in case the CIO team has changed a model. A later change doesn't undo an approval, but the proposal then shows a warning.
+- Each proposal declares whether the AI uses personal data, PII, financial data and PHI. Answering yes to PII or PHI means personal data must also be yes.
+- Each proposal sets how strictly hate, sexual, self-harm and violent content should be blocked. The levels match Microsoft Foundry guardrails: Off blocks nothing, Low blocks high-severity content only, Medium blocks medium and high, and High blocks low, medium and high. The app records these levels; it doesn't configure Foundry.
+
+These rules are in `backend/proposals/rules.py`.
+
+## For compliance tools
+
+The compliance tools read the database directly. Give them a MySQL user that can only read, for example `GRANT SELECT ON ai_governance.* TO 'compliance'@'%';`. They should never write to it: every change has to go through the app, so that it is checked and recorded.
+
+What the tools need:
+
+| Table | Columns | Meaning |
+| --- | --- | --- |
+| `proposals_application` | `id`, `name`, `source_repo_url`, `test_deployment_url`, `deployment_url`, `is_active` | Where each application's code is kept, and where it runs in test and production. `deployment_url` is production. |
+| `proposals_proposal` | `id`, `title`, `application_id`, `status`, `ai_model_id`, `any_ai_model`, `hate_sensitivity`, `sexual_sensitivity`, `self_harm_sensitivity`, `violence_sensitivity`, `uses_personal_data`, `uses_pii`, `uses_financial_data`, `uses_phi`, `decided_at` | Each AI use case. Its reference is `AI-` and its `id` padded to four digits, for example AI-0012. |
+| `proposals_aimodel`, `proposals_aivendor` | `id`, `name`, `vendor_id`, the four `*_sensitivity` levels, `is_active` | The approved models, and the content levels each has passed. |
+| `proposals_datasource` | `proposal_id`, `kind`, `name`, `location`, `data_sensitivity`, `approved` | The data each use case may read. Only rows with `approved = 1` are allowed. |
+| `proposals_milestone` | `proposal_id`, `stage`, `reference`, `note`, `created_at` | Each stage reported after approval. For `development_complete`, `reference` is the commit, branch, tag or pull request to check. |
+
+A use case may be built only if its `status` is `approved`, `development_complete`, `test_deployed` or `production_deployed`. `status` tells the tools what to check:
+
+- `development_complete`: check the code in `source_repo_url` at the milestone's `reference`. It should use the approved model and nothing else. When `any_ai_model` is 1, any active model is allowed if its four levels are at least the proposal's (off < low < medium < high). A model with an empty level hasn't been tested and is never allowed.
+- `test_deployed`: check the deployment at `test_deployment_url`.
+- `production_deployed`: monitor the use at `deployment_url`, including data security and prompts.
+
+```sql
+SELECT p.id, p.status, a.source_repo_url, a.test_deployment_url, a.deployment_url,
+       v.name AS vendor, m.name AS model, p.any_ai_model, ms.reference AS code
+FROM proposals_proposal p
+JOIN proposals_application a ON a.id = p.application_id
+LEFT JOIN proposals_aimodel m ON m.id = p.ai_model_id
+LEFT JOIN proposals_aivendor v ON v.id = m.vendor_id
+LEFT JOIN proposals_milestone ms ON ms.proposal_id = p.id AND ms.stage = 'development_complete'
+WHERE p.status IN ('approved', 'development_complete', 'test_deployed', 'production_deployed');
+```
+
+These tables and columns can change in a later version. Changes will be listed here.
+
+## Run on your computer
+
+You need Python 3.13 or 3.14, Node 22 (`nvm use 22.14.0`) and MySQL 8 or later.
+
+1. Create the database, as a MySQL administrator:
+
+   ```sql
+   CREATE DATABASE ai_governance CHARACTER SET utf8mb4;
+   CREATE USER 'governance'@'localhost' IDENTIFIED BY 'choose-a-password';
+   GRANT ALL ON ai_governance.* TO 'governance'@'localhost';
+   -- Only needed to run the tests:
+   GRANT ALL ON test_ai_governance.* TO 'governance'@'localhost';
+   ```
+
+2. Set up the API (PowerShell):
+
+   ```powershell
+   cd backend
+   python -m venv --clear .venv
+   .venv\Scripts\pip install -r requirements.txt
+   copy .env.example .env      # then set DB_PASSWORD
+   .venv\Scripts\python manage.py migrate
+   .venv\Scripts\python manage.py createcachetable
+   ```
+
+3. Add people, with one of these:
+
+   ```powershell
+   # Demo people and proposals. The shared password is printed.
+   .venv\Scripts\python manage.py seed_demo
+
+   # Or a real first administrator, with starter departments and categories.
+   .venv\Scripts\python manage.py bootstrap --email you@company.com --name "Your Name"
+   ```
+
+4. Start each of these in its own terminal:
+
+   ```powershell
+   cd backend;  .venv\Scripts\python manage.py runserver
+   cd backend;  .venv\Scripts\python manage.py send_emails --watch
+   cd frontend; npm install; npm run dev
+   ```
+
+Open http://localhost:5173.
+
+Email goes to the SMTP server set in `backend/.env`. To see it without a real server, run [Mailpit](https://mailpit.axllent.org) and open http://localhost:8025. Without any SMTP server, set `EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend` to print email in the worker's terminal.
+
+## Run with Docker
+
+Create `.env` next to `docker-compose.yml`:
+
+```
+SECRET_KEY=<a long random value>
+DB_PASSWORD=<a password>
+```
+
+Then:
+
+```
+docker compose up --build -d
+docker compose run --rm api python manage.py bootstrap --email you@company.com --name "Your Name"
+```
+
+The app is at http://localhost:8080 and caught email is at http://localhost:8025.
+
+## Tests
+
+```powershell
+cd backend
+.venv\Scripts\python manage.py test
+```
+
+## Administration
+
+- **System administrators** manage the list of people who can sign in. Adding someone emails them a link to choose a password. People are deactivated rather than deleted, so the history stays complete.
+- **Governance administrators** confirm RACI teams and maintain departments and categories. They also verify, edit and retire applications, on each application's page.
+- **The CIO team** maintains the approved AI vendors and models, and sets each model's tested levels. The first administrator created by `bootstrap` is on it.
+
+Both can read the audit log. Entries about a draft appear there once it is submitted. The application has no way to change or delete audit entries. Someone with direct database access still could, so limit that access, or give the app's database user only `SELECT` and `INSERT` on `audit_auditevent`.
+
+## Before going live
+
+- Set `SECRET_KEY`, `ALLOWED_HOSTS`, `FRONTEND_URL` (the public `https://` address) and your SMTP details. Keep `DEBUG` off.
+- Serve over HTTPS and set `HTTPS_ONLY=true`. Your HTTPS proxy must set `X-Forwarded-Proto`, replacing any value sent by the browser.
+- Set `NUM_PROXIES` to the number of proxies in front of the API. The Docker setup's nginx counts as one.
+- Don't use `seed_demo`, whose password is public.
+- Back up the database.
+
+## Adding Microsoft Entra ID or Okta
+
+Sign-in is separate from everything else. Add an OpenID Connect login that matches the verified email address to an existing active `User`, and register it in `AUTHENTICATION_BACKENDS`. The administrator's list then still controls who gets in. Departments, roles and proposals don't change.

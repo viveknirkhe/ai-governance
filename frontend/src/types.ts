@@ -1,0 +1,193 @@
+export type Role = "R" | "A" | "C" | "I";
+export type Status =
+  | "draft" | "submitted" | "in_review" | "changes_requested" | "approved"
+  | "development_complete" | "test_deployed" | "production_deployed" | "rejected" | "withdrawn";
+/** Stages reported after approval, in order. */
+export type DeliveryStage = "development_complete" | "test_deployed" | "production_deployed";
+
+export interface Person {
+  id: number;
+  full_name: string;
+  email: string;
+  job_title: string;
+  department: number | null;
+  department_name: string | null;
+  is_active: boolean;
+}
+export interface Me extends Person {
+  is_system_admin: boolean;
+  is_governance_admin: boolean;
+  is_cio_team: boolean;
+}
+export interface User extends Me {
+  has_password: boolean;
+  last_login: string | null;
+}
+export interface Lookup {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+export interface Application extends Lookup {
+  kind: "application" | "system" | "service";
+  description: string;
+  /** Compliance tools check this code, and monitor this deployment. */
+  source_repo_url: string;
+  test_deployment_url: string;
+  deployment_url: string;
+  is_verified: boolean;
+  created_by_name: string | null;
+  proposal_count: number;
+  in_progress_count: number;
+  approved_count: number;
+  approved_cost: number;
+}
+/** Needed by a proposal, or passed by a model. Empty means not answered or not tested. */
+export interface ContentLevels {
+  hate_sensitivity: string;
+  sexual_sensitivity: string;
+  self_harm_sensitivity: string;
+  violence_sensitivity: string;
+}
+export interface AIModel extends ContentLevels {
+  id: number;
+  vendor: number;
+  vendor_name: string;
+  name: string;
+  description: string;
+  is_active: boolean;
+}
+export interface DataSource {
+  id: number;
+  kind: string;
+  name: string;
+  location: string;
+  purpose: string;
+  data_sensitivity: string;
+  approved: boolean | null;
+  decision_note: string;
+}
+export interface TeamMember {
+  user: number;
+  role: Role;
+  full_name?: string;
+  email?: string;
+  is_active?: boolean;
+}
+export interface Benefit {
+  kind: string;
+  description: string;
+  annual_value: number | null;
+}
+export type CommentSection = "general" | "purpose" | "data_sources" | "benefits" | "budget" | "risk" | "team";
+export type CommentStatus = "open" | "resolved" | "rejected";
+export type CommentAction = "resolved" | "rejected" | "reopened";
+export interface Comment {
+  id: number; user: number; user_name: string; body: string; created_at: string;
+  review: number | null; decision: number | null; parent: number | null;
+  /** Set on comments that start a thread; blank on replies. */
+  section: CommentSection | ""; status: CommentStatus | ""; version: number | null;
+  /** Set on replies that changed the comment's status. */
+  action: CommentAction | "";
+  can: Record<"resolve" | "reject" | "reopen", boolean>;
+}
+export interface ProposalRow {
+  id: number;
+  reference: string;
+  title: string;
+  status: Status;
+  audience: "internal" | "external";
+  application: number | null;
+  application_name: string | null;
+  department_name: string | null;
+  category_name: string | null;
+  proposer_name: string;
+  risk_level: 1 | 2 | 3 | null;
+  first_year_cost: number | null;
+  /** Comments nobody has resolved or rejected yet. */
+  open_comments: number | null;
+  updated_at: string;
+}
+export interface Proposal extends ProposalRow, ContentLevels {
+  application_verified: boolean | null;
+  department: number | null;
+  category: number | null;
+  use_case: string;
+  ai_approach: string;
+  benefits: Benefit[];
+  implementation_weeks: number | null;
+  upfront_cost: number | null;
+  ai_cost: number | null;
+  ai_cost_period: "daily" | "weekly" | "monthly";
+  annual_ai_cost: number | null;
+  annual_benefit: number;
+  payback_months: number | null;
+  data_sensitivity: string;
+  uses_personal_data: boolean | null;
+  uses_pii: boolean | null;
+  uses_financial_data: boolean | null;
+  uses_phi: boolean | null;
+  ai_model: number | null;
+  ai_model_name: string | null;
+  any_ai_model: boolean;
+  model_problem: string | null;
+  suitable_models: string[];
+  no_data_sources: boolean;
+  data_sources: DataSource[];
+  security_risks: string;
+  mitigations: string;
+  human_oversight: string;
+  people_affected: string;
+  external_disclosure: string;
+  external_failure_impact: string;
+  proposer: number;
+  version: number;
+  revision: number;
+  team: TeamMember[];
+  team_confirmed_at: string | null;
+  submitted_at: string | null;
+  decided_at: string | null;
+  reviews: {
+    id: number; version: number; user: number; user_name: string; role: Role;
+    recommendation: "support" | "concerns"; comment: string; updated_at: string;
+  }[];
+  decisions: {
+    id: number; version: number; user_name: string; outcome: string; comment: string; created_at: string;
+  }[];
+  comments: Comment[];
+  milestones: {
+    id: number; stage: DeliveryStage; user: number; user_name: string; reference: string; note: string; created_at: string;
+  }[];
+  next_stage: DeliveryStage | null;
+  application_repo: string | null;
+  application_test_url: string | null;
+  application_deployment_url: string | null;
+  my_role: Role | null;
+  waiting_for: string[];
+  can: Record<
+    | "edit" | "edit_team" | "submit" | "confirm_team" | "review" | "approve" | "reject"
+    | "request_changes" | "withdraw" | "advance" | "comment",
+    boolean
+  >;
+}
+export interface AuditEvent {
+  id: number;
+  created_at: string;
+  actor_label: string;
+  action: string;
+  summary: string;
+  proposal: number | null;
+  proposal_reference: string | null;
+  changes: Record<string, { from: unknown; to: unknown }>;
+  ip_address?: string | null;
+}
+export interface Page<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+export interface ActionItem {
+  kind: "confirm_team" | "review" | "decide" | "revise" | "answer_comments" | "finish_draft";
+  proposal: ProposalRow;
+}
