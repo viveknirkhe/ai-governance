@@ -7,14 +7,19 @@ from django.db import models
 from django.db.models import Exists, OuterRef, Q
 
 USER = settings.AUTH_USER_MODEL
+ORGANIZATION = "accounts.Organization"
 
 
 class Category(models.Model):
-    name = models.CharField(max_length=120, unique=True)
+    organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=120)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "name"], name="one_category_name_per_org")
+        ]
 
     def __str__(self):
         return self.name
@@ -28,10 +33,11 @@ class Application(models.Model):
         SYSTEM = "system", "System"
         SERVICE = "service", "Service"
 
-    name = models.CharField(max_length=180, unique=True)
+    organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=180)
     kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.APPLICATION)
     description = models.TextField(blank=True, max_length=2000)
-    is_verified = models.BooleanField(default=False)  # a governance admin has checked the entry
+    is_verified = models.BooleanField(default=False)  # a manager has checked the entry
     is_active = models.BooleanField(default=True)
     # Compliance tools read these: the code is checked for the approved model, the deployment is monitored.
     source_repo_url = models.CharField(max_length=500, blank=True)
@@ -41,6 +47,9 @@ class Application(models.Model):
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "name"], name="one_application_name_per_org")
+        ]
 
     def __str__(self):
         return self.name
@@ -49,11 +58,15 @@ class Application(models.Model):
 class AIVendor(models.Model):
     """A company the CIO team has approved to supply AI."""
 
-    name = models.CharField(max_length=120, unique=True)
+    organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=120)
     is_active = models.BooleanField(default=True)
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "name"], name="one_vendor_name_per_org")
+        ]
 
     def __str__(self):
         return self.name
@@ -106,6 +119,10 @@ class AIModel(ContentLevels):
         return f"{self.vendor.name} {self.name}"
 
     @property
+    def organization(self):
+        return self.vendor.organization
+
+    @property
     def available(self):
         return self.is_active and self.vendor.is_active
 
@@ -155,6 +172,8 @@ class Proposal(ContentLevels):
         HIGH = 3, "High"
 
     PERIODS_PER_YEAR = {"daily": 365, "weekly": 52, "monthly": 12}
+
+    organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
 
     # What is proposed. Most fields may be empty while the proposal is a draft.
     title = models.CharField(max_length=200)
@@ -249,12 +268,14 @@ class Proposal(ContentLevels):
 
     @staticmethod
     def visible_to(user):
-        """The proposer, the confirmed RACI team and administrators. Drafts are the proposer's alone."""
+        """Within the organization of the request: the proposer, the confirmed RACI team,
+        administrators and managers. Drafts are the proposer's alone."""
+        membership = user.membership
         on_team = TeamMember.objects.filter(proposal=OuterRef("pk"), user=user)
         visible = Q(proposer=user) | (Q(team_confirmed_at__isnull=False) & Exists(on_team))
-        if user.is_any_admin:
+        if membership.is_admin or membership.is_manager:
             visible |= Q(submitted_at__isnull=False)
-        return visible
+        return Q(organization=membership.organization_id) & visible
 
 
 class Benefit(models.Model):

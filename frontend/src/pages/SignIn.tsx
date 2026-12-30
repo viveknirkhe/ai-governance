@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, fieldError } from "../api";
 import { useSession, useSetMe } from "../auth";
-import type { Me } from "../types";
+import type { Account } from "../types";
 import { ErrorNote, Field } from "../ui";
 
 function Card({ title, children }: { title: string; children: ReactNode }) {
@@ -23,7 +23,7 @@ export function SignIn() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const login = useMutation({
-    mutationFn: () => api<{ user: Me }>("auth/login", "POST", { email, password }),
+    mutationFn: () => api<{ user: Account }>("auth/login", "POST", { email, password }),
     onSuccess: (data) => setMe(data.user),
   });
   return (
@@ -42,7 +42,7 @@ export function SignIn() {
       </form>
       <p className="muted">
         <Link to="/forgot-password">Forgot your password?</Link><br />
-        Need access? Ask your system administrator to add you.
+        Need access? Ask an administrator of your organization to add you.
       </p>
     </Card>
   );
@@ -80,7 +80,7 @@ export function SetPassword() {
   const [password, setPassword] = useState("");
   const save = useMutation({
     mutationFn: () =>
-      api<{ user: Me }>("auth/set-password", "POST", { uid: link.get("uid"), token: link.get("token"), password }),
+      api<{ user: Account }>("auth/set-password", "POST", { uid: link.get("uid"), token: link.get("token"), password }),
     onSuccess: (data) => {
       setMe(data.user);
       navigate("/", { replace: true });

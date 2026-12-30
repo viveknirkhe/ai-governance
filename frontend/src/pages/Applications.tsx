@@ -85,7 +85,7 @@ export function Applications() {
           </table>
         </div>
       )}
-      {shown.length > 0 && !me.is_system_admin && !me.is_governance_admin && (
+      {shown.length > 0 && !me.is_admin && !me.is_manager && (
         <p className="muted below">Numbers count only the use cases you proposed or whose RACI team you are on.</p>
       )}
     </>
@@ -123,7 +123,7 @@ export function ApplicationPage() {
           </p>
         </div>
         <div className="buttons">
-          {me.is_governance_admin && !editing && (
+          {me.is_manager && !editing && (
             <>
               {!a.is_verified && (
                 <button disabled={change.isPending} onClick={() => change.mutate({ is_verified: true })}>Verify</button>

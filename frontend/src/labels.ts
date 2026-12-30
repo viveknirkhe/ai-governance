@@ -111,6 +111,7 @@ export const FIELD: Record<string, string> = {
   any_ai_model: "Any approved model",
   no_data_sources: "Uses no data",
   data_sources: "Data sources",
+  is_cio: "CIO",
   is_cio_team: "CIO team",
   uses_personal_data: "Personal data",
   uses_pii: "PII",
@@ -125,6 +126,16 @@ export const FIELD: Record<string, string> = {
   team: "RACI team",
   is_active: "Active",
   is_verified: "Verified",
+  is_admin: "Admin",
+  is_manager: "Manager",
+  statement: "Control",
+  short_name: "Short name",
+  lowest_tier: "Lowest risk tier",
+  critical_from: "Critical from",
+  tested_by: "Tested by",
+  test_method: "How we test it",
+  job_title: "Job title",
+  // Names from before organizations, still found in older audit entries.
   is_system_admin: "System administrator",
   is_governance_admin: "Governance administrator",
 };
@@ -146,3 +157,21 @@ export function payback(months: number | null) {
   if (months === 0) return "Immediate";
   return months < 24 ? `${months} months` : `${(months / 12).toFixed(1)} years`;
 }
+/** The trust bar. A control's short name usually starts with its domain's letter. */
+export const DOMAIN: Record<string, string> = {
+  G: "Governance and ownership",
+  D: "Data and knowledge",
+  Q: "Quality and grounding",
+  S: "Security",
+  C: "Cost",
+  R: "Release and change",
+  O: "Operations and evidence",
+  T: "Tools and MCP",
+};
+export const RISK_TIER = { low: "Low", medium: "Medium", high: "High" } as const;
+export const TIER_MEANING = {
+  low: "Internal productivity, no sensitive data, no actions.",
+  medium: "Customer-facing, or handles personal or confidential data.",
+  high: "Automated decisions about people or money, regulated data or industries (HIPAA, financial, biometric), or actions that change data.",
+} as const;
+export const TIER_FROM = { low: "Low (all tiers)", medium: "Medium (and High)", high: "High only" } as const;

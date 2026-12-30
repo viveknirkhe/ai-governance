@@ -45,12 +45,19 @@ def client_ip(request):
         return None
 
 
-def record(request, action, summary, *, actor=_FROM_REQUEST, target=None, proposal=None, changes=None):
+def record(request, action, summary, *, actor=_FROM_REQUEST, target=None, proposal=None, changes=None,
+           organization=None):
     """Add an audit entry. Call this inside the transaction that makes the change."""
     if actor is _FROM_REQUEST:
         actor = request.user
     target = target or proposal
+    if organization is None:
+        # What was changed says whose it is. Otherwise it is the organization the request was made in.
+        membership = getattr(getattr(request, "user", None), "membership", None)
+        owner = proposal or target
+        organization = getattr(owner, "organization", None) or (membership and membership.organization)
     return AuditEvent.objects.create(
+        organization=organization,
         actor=actor,
         actor_label=str(actor) if actor else "System",
         action=action,

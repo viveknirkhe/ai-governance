@@ -1,5 +1,6 @@
 from django.conf import settings
 
+from accounts.models import User
 from notifications.services import queue_email
 
 from .models import TeamMember
@@ -15,13 +16,18 @@ ROLE_INSTRUCTIONS = {
 
 
 def _send(user, proposal, subject, text):
+    organization = proposal.organization_id
+    # Someone who has left the organization must not be sent anything more from it.
+    if not User.objects.members(organization).filter(pk=user.pk).exists():
+        return
     queue_email(
         user,
         f"[{proposal.reference}] {subject}",
         f"Hello {user.full_name},\n\n{text}\n\n"
         f"{proposal.reference}: {proposal.title}\n"
         f"Application: {proposal.application}\n"
-        f"{settings.FRONTEND_URL}/proposals/{proposal.pk}",
+        f"Organization: {proposal.organization}\n"
+        f"{settings.FRONTEND_URL}/o/{organization}/proposals/{proposal.pk}",
     )
 
 
@@ -30,6 +36,10 @@ def _everyone(proposal, exclude):
     people.update({m.user_id: m.user for m in proposal.team.select_related("user")})
     people.pop(exclude.pk, None)
     return people.values()
+
+
+def _managers(proposal):
+    return set(User.objects.managers(proposal.organization_id).values_list("pk", flat=True))
 
 
 def team_needs_confirming(proposal, admins):
@@ -104,7 +114,8 @@ def commented(proposal, author, body, thread=None):
         people = dict(contributors) if author.pk == proposal.proposer_id else {}
     else:
         # Someone who has since left the team should not be sent its discussion.
-        people = {u.pk: u for u in thread if u.pk in contributors or u.is_governance_admin}
+        managers = _managers(proposal)
+        people = {u.pk: u for u in thread if u.pk in contributors or u.pk in managers}
     people[proposal.proposer_id] = proposal.proposer
     people.pop(author.pk, None)
     subject, verb = ("New comment", "commented") if thread is None else ("New reply", "replied")
@@ -117,7 +128,8 @@ def comment_status_changed(proposal, actor, point, action, note, thread):
     team = proposal.team.select_related("user") if proposal.team_confirmed_at else []
     contributors = {m.user_id: m.user for m in team if m.role != Role.INFORMED}
     contributors[proposal.proposer_id] = proposal.proposer
-    people = {u.pk: u for u in thread if u.pk in contributors or u.is_governance_admin}
+    managers = _managers(proposal)
+    people = {u.pk: u for u in thread if u.pk in contributors or u.pk in managers}
     if action == "reopened":
         people[proposal.proposer_id] = proposal.proposer
         people.update({m.user_id: m.user for m in team if m.role == Role.RESPONSIBLE})

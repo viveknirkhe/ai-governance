@@ -4,7 +4,8 @@ from rest_framework.routers import SimpleRouter
 from . import views
 
 router = SimpleRouter(trailing_slash=False)
-router.register("users", views.UserViewSet)
+router.register("users", views.UserViewSet, basename="user")
+router.register("platform/organizations", views.OrganizationViewSet, basename="organization")
 router.register("departments", views.DepartmentViewSet)
 
 urlpatterns = [

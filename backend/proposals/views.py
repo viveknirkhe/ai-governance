@@ -8,11 +8,10 @@ from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import CioTeamOrReadOnly
+from accounts.permissions import CioOrReadOnly, IsMember
 from accounts.views import AuditedLookupViewSet
 from audit.views import AuditEventSerializer
 
@@ -45,18 +44,19 @@ class CategoryViewSet(AuditedLookupViewSet):
 
 
 class AIVendorViewSet(AuditedLookupViewSet):
-    permission_classes = [CioTeamOrReadOnly]
+    permission_classes = [CioOrReadOnly]
     queryset = AIVendor.objects.all()
     serializer_class = AIVendorSerializer
     label, noun = "ai_vendor", "AI vendor"
 
 
 class AIModelViewSet(AuditedLookupViewSet):
-    permission_classes = [CioTeamOrReadOnly]
+    permission_classes = [CioOrReadOnly]
     queryset = AIModel.objects.select_related("vendor")
     serializer_class = AIModelSerializer
     label, noun = "ai_model", "AI model"
     audited_fields = ["vendor", "name", "description", "is_active", *AIModel.CONTENT_RISKS]
+    organization_lookup = "vendor__organization"
 
 
 class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
@@ -68,8 +68,8 @@ class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
     audited_fields = ["name", "kind", "description", "source_repo_url", "test_deployment_url", "deployment_url", "is_verified", "is_active"]
 
     def get_permissions(self):
-        # Anyone can add a missing application; only governance admins can change one.
-        return [IsAuthenticated()] if self.action == "create" else super().get_permissions()
+        # Anyone can add a missing application; only managers can change one.
+        return [IsMember()] if self.action == "create" else super().get_permissions()
 
     def get_queryset(self):
         visible = Proposal.objects.filter(
@@ -91,7 +91,7 @@ class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
     def perform_create(self, serializer):
         serializer.validated_data.update(
             created_by=self.request.user,
-            is_verified=self.request.user.is_governance_admin,
+            is_verified=self.request.user.membership.is_manager,
             is_active=True,
         )
         super().perform_create(serializer)
@@ -103,9 +103,14 @@ class ProposalFilter(django_filters.FilterSet):
         choices=[("proposer", "I proposed"), ("team", "I'm on the team")], method="filter_involvement"
     )
 
+    # Plain numbers: a choice field would say whether another organization's id exists.
+    department = django_filters.NumberFilter(field_name="department_id")
+    category = django_filters.NumberFilter(field_name="category_id")
+    application = django_filters.NumberFilter(field_name="application_id")
+
     class Meta:
         model = Proposal
-        fields = ["status", "audience", "department", "category", "application", "risk_level"]
+        fields = ["status", "audience", "risk_level"]
 
     def filter_search(self, queryset, name, value):
         match = (
@@ -174,7 +179,7 @@ class ProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         return data, data.pop("benefits", None), members, data.pop("revision", None)
 
     def _validated(self, serializer_class, request):
-        serializer = serializer_class(data=request.data)
+        serializer = serializer_class(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         return serializer.validated_data
 
@@ -246,11 +251,12 @@ class MyActionsView(APIView):
     def get(self, request):
         user = request.user
         base = with_open_comments(
-            Proposal.objects.select_related("application", "department", "category", "proposer")
+            Proposal.objects.filter(organization=user.membership.organization)
+            .select_related("application", "department", "category", "proposer")
         )
         found = []
 
-        if user.is_governance_admin:
+        if user.membership.is_manager:
             found += [("confirm_team", p) for p in base.filter(status=S.SUBMITTED)]
 
         reviewed = Review.objects.filter(proposal=OuterRef("pk"), user=user, version=OuterRef("version"))

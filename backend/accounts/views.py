@@ -1,11 +1,13 @@
 from django.contrib.auth import authenticate, login, logout, password_validation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import Count, Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from rest_framework import generics, mixins, serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
@@ -13,10 +15,24 @@ from rest_framework.views import APIView
 from audit.services import diff, record
 from config.exceptions import Conflict
 
-from .models import Department, User
-from .permissions import GovernanceAdminOrReadOnly, IsSystemAdmin
-from .serializers import DepartmentSerializer, MeSerializer, PersonSerializer, UserSerializer
-from .services import send_invitation, send_password_reset, user_for_token
+from .models import Department, Membership, Organization, User
+from .permissions import DepartmentAccess, IsPlatformOperator, ManagerOrReadOnly, ManagesPeople
+from .serializers import (
+    DepartmentSerializer,
+    MemberSerializer,
+    MeSerializer,
+    NewOrganizationSerializer,
+    OrganizationSerializer,
+    PersonSerializer,
+)
+from .services import (
+    AUDITED_MEMBER_FIELDS,
+    add_member,
+    create_organization,
+    send_invitation,
+    send_password_reset,
+    user_for_token,
+)
 
 
 class IPThrottle(SimpleRateThrottle):
@@ -75,6 +91,8 @@ class LoginView(APIView):
 
 
 class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]  # not tied to an organization
+
     def post(self, request):
         record(request, "auth.logout", "Signed out")
         logout(request)
@@ -140,78 +158,135 @@ class PeopleView(generics.ListAPIView):
 
     serializer_class = PersonSerializer
     pagination_class = None
-    queryset = User.objects.filter(is_active=True).select_related("department")
 
-
-AUDITED_USER_FIELDS = [
-    "email", "full_name", "job_title", "department", "is_active", "is_system_admin", "is_governance_admin",
-    "is_cio_team",
-]
+    def get_queryset(self):
+        return Membership.objects.filter(
+            organization=self.request.user.membership.organization, is_active=True, user__is_active=True
+        ).select_related("user", "department")
 
 
 class UserViewSet(
     mixins.ListModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet
 ):
-    """People are deactivated, never deleted, so the audit trail stays complete."""
+    """An organization's people. They are deactivated, never deleted, so the audit trail stays complete.
 
-    permission_classes = [IsSystemAdmin]
-    serializer_class = UserSerializer
-    queryset = User.objects.select_related("department")
+    The id in the address is the person's, and only members of this organization are found.
+    """
+
+    permission_classes = [ManagesPeople]
+    serializer_class = MemberSerializer
     pagination_class = None
     http_method_names = ["get", "post", "patch", "head", "options"]
+    lookup_field = "user_id"
+    lookup_url_kwarg = "pk"
+    lookup_value_regex = r"\d+"
 
-    @transaction.atomic
+    def get_queryset(self):
+        return Membership.objects.filter(
+            organization=self.request.user.membership.organization
+        ).select_related("user", "department", "organization")
+
     def perform_create(self, serializer):
-        user = User.objects.create_user(**serializer.validated_data)
-        serializer.instance = user
-        record(
-            self.request, "user.added", f"Added {user}", target=user,
-            changes=diff({}, user, AUDITED_USER_FIELDS),
+        data = dict(serializer.validated_data)
+        person = data.pop("user")
+        serializer.instance = add_member(
+            self.request, self.request.user.membership.organization,
+            person["email"], person["full_name"], **data,
         )
-        if user.is_active:
-            send_invitation(user)
 
     @transaction.atomic
     def perform_update(self, serializer):
+        organization = self.request.user.membership.organization
         # Lock the administrators so two simultaneous edits cannot remove the last one.
-        list(User.objects.select_for_update().filter(is_system_admin=True).values_list("pk", flat=True))
-        before = User.objects.get(pk=serializer.instance.pk)
-        user = serializer.save()
-        if not User.objects.active().filter(is_system_admin=True).exists():
-            raise Conflict("There must be at least one active system administrator.")
-        changes = diff(before, user, AUDITED_USER_FIELDS)
+        admins = Membership.objects.filter(organization=organization, is_admin=True)
+        list(admins.select_for_update().values_list("pk", flat=True))
+        before = Membership.objects.get(pk=serializer.instance.pk)
+        membership = serializer.save()
+        if not admins.filter(is_active=True, user__is_active=True).exists():
+            raise Conflict("There must be at least one active administrator.")
+        changes = diff(before, membership, AUDITED_MEMBER_FIELDS)
         if changes:
-            record(self.request, "user.changed", f"Changed {user}", target=user, changes=changes)
+            record(
+                self.request, "user.changed", f"Changed {membership.user}", target=membership.user,
+                changes=changes,
+            )
 
     @action(detail=True, methods=["post"])
     def invite(self, request, pk=None):
-        user = self.get_object()
-        if not user.is_active:
+        membership = self.get_object()
+        user = membership.user
+        if not (membership.is_active and user.is_active):
             raise Conflict("Reactivate this person before sending a sign-in link.")
         with transaction.atomic():
             if user.has_usable_password():
                 send_password_reset(user)
             else:
-                send_invitation(user)
+                send_invitation(membership)
             record(request, "user.invited", f"Sent a sign-in link to {user.email}", target=user)
         return Response({"detail": f"Sign-in link sent to {user.email}."})
+
+
+class OrganizationViewSet(
+    mixins.ListModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet
+):
+    """For platform operators. Organizations are suspended, never deleted."""
+
+    permission_classes = [IsPlatformOperator]
+    pagination_class = None
+    http_method_names = ["get", "post", "patch", "head", "options"]
+    queryset = Organization.objects.annotate(
+        member_count=Count("memberships", filter=Q(memberships__is_active=True))
+    ).order_by("name")
+
+    def get_serializer_class(self):
+        return NewOrganizationSerializer if self.action == "create" else OrganizationSerializer
+
+    def perform_create(self, serializer):
+        data = serializer.validated_data
+        try:
+            serializer.instance = create_organization(
+                self.request, data["name"], data["admin_email"], data["admin_name"],
+                data.get("admin_password", ""),
+            )
+        except ValidationError as exc:
+            if "password" not in exc.detail:
+                raise
+            raise ValidationError({"admin_password": exc.detail["password"]})
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        before = Organization.objects.get(pk=serializer.instance.pk)
+        organization = serializer.save()
+        changes = diff(before, organization, ["name", "is_active"])
+        if changes:
+            record(
+                self.request, "organization.changed", f"Changed the organization {organization}",
+                target=organization, organization=organization, changes=changes,
+            )
 
 
 class AuditedLookupViewSet(
     mixins.ListModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet
 ):
-    """Base for the lists governance admins maintain. Entries are retired, not deleted."""
+    """Base for an organization's own lists. Entries are retired, not deleted."""
 
-    permission_classes = [GovernanceAdminOrReadOnly]
+    permission_classes = [ManagerOrReadOnly]
     pagination_class = None
     http_method_names = ["get", "post", "patch", "head", "options"]
     label = ""  # for the audit log's action names
     noun = ""  # for its summaries
     audited_fields = ["name", "is_active"]
+    organization_lookup = "organization"  # how the model reaches its organization
+
+    def get_queryset(self):
+        organization = self.request.user.membership.organization
+        return super().get_queryset().filter(**{self.organization_lookup: organization})
 
     @transaction.atomic
     def perform_create(self, serializer):
-        obj = serializer.save()
+        direct = self.organization_lookup == "organization"
+        owner = {"organization": self.request.user.membership.organization} if direct else {}
+        obj = serializer.save(**owner)
         record(
             self.request, f"{self.label}.added", f"Added {self.noun or self.label} {obj}", target=obj,
             changes=diff({}, obj, self.audited_fields),
@@ -230,6 +305,7 @@ class AuditedLookupViewSet(
 
 
 class DepartmentViewSet(AuditedLookupViewSet):
+    permission_classes = [DepartmentAccess]
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
     label = "department"

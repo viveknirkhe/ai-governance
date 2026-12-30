@@ -14,14 +14,44 @@ export interface Person {
   department_name: string | null;
   is_active: boolean;
 }
-export interface Me extends Person {
-  is_system_admin: boolean;
-  is_governance_admin: boolean;
-  is_cio_team: boolean;
+export interface Roles {
+  /** Manages the organization's people. */
+  is_admin: boolean;
+  /** Confirms RACI teams and manages lists. */
+  is_manager: boolean;
+  /** Approves the AI vendors and models. */
+  is_cio: boolean;
 }
-export interface User extends Me {
+/** A person's place in one of their organizations. */
+export interface OwnMembership extends Roles {
+  id: number;
+  name: string;
+  department: number | null;
+  job_title: string;
+}
+/** The sign-in, which may belong to several organizations. */
+export interface Account {
+  id: number;
+  full_name: string;
+  email: string;
+  is_platform_operator: boolean;
+  organizations: OwnMembership[];
+  /** Testing setups let admins create people with a password instead of inviting them. */
+  can_set_passwords: boolean;
+}
+/** The signed-in person, in the current organization. */
+export interface Me extends Account, Roles {
+  department: number | null;
+}
+export interface Member extends Person, Roles {
   has_password: boolean;
-  last_login: string | null;
+}
+export interface Organization {
+  id: number;
+  name: string;
+  is_active: boolean;
+  member_count: number;
+  created_at: string;
 }
 export interface Lookup {
   id: number;
@@ -190,4 +220,37 @@ export interface Page<T> {
 export interface ActionItem {
   kind: "confirm_team" | "review" | "decide" | "revise" | "answer_comments" | "finish_draft";
   proposal: ProposalRow;
+}
+export type RiskTier = "low" | "medium" | "high";
+export interface ControlContent {
+  domain: string;
+  /** Such as G1. */
+  short_name: string;
+  statement: string;
+  /** The control applies to this tier and higher ones. Empty means not decided yet. */
+  lowest_tier: RiskTier | "";
+  evidence: string;
+}
+export interface Control extends ControlContent {
+  id: number;
+}
+export interface DraftControl extends Control {
+  is_active: boolean;
+  was_published: boolean;
+}
+export interface VersionSummary {
+  number: number;
+  note: string;
+  published_by: string;
+  published_at: string;
+}
+export interface TrustBarVersion extends VersionSummary {
+  controls: Control[];
+}
+export interface TrustBar {
+  published: TrustBarVersion | null;
+  versions: VersionSummary[];
+  /** The CIO's only: what the draft would change, and default controls not yet taken. */
+  pending?: { added: string[]; changed: string[]; removed: string[] };
+  missing_defaults?: string[];
 }

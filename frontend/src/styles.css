@@ -40,6 +40,8 @@ main { max-width: 1220px; margin: 0 auto; padding: 1.75rem 1.5rem 4rem; }
 .count { margin-left: 0.4rem; padding: 0.05rem 0.45rem; border-radius: 99px; background: #fff; color: var(--accent-dark); font-size: 0.78rem; font-weight: 700; }
 .account { display: flex; gap: 1rem; align-items: center; font-size: 0.9rem; }
 .account .link { color: #d5e5e0; }
+/* The bar's white text would make the choices invisible. */
+.account select { width: auto; max-width: 16rem; color: var(--ink); }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 1rem; top: 0.5rem; background: #fff; padding: 0.5rem; z-index: 2; }
 .heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.25rem; }
@@ -116,6 +118,18 @@ table { width: 100%; border-collapse: collapse; }
 th, td { padding: 0.65rem 0.8rem; text-align: left; border-bottom: 1px solid var(--line); }
 tbody tr:last-child td { border-bottom: 0; }
 table.top td { vertical-align: top; }
+table.controls th, table.controls td { padding: 0.4rem 0.7rem; }
+table.controls th:first-child, table.controls td:first-child { width: 6.5rem; }
+table.controls td.statement { min-width: 260px; }
+table.controls td.evidence { width: 24%; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+table.controls tr.domain th { background: var(--tint); color: var(--ink); }
+table.controls tbody:last-child tr:last-child td { border-bottom: 0; }
+table.controls tbody:not(:last-child) tr:last-child td { border-bottom: 1px solid var(--line); }
+table.controls tr.editing td { width: auto; background: var(--page); }
+.control-form { display: grid; grid-template-columns: 8rem minmax(0, 16rem) minmax(0, 13rem); gap: 0.5rem 0.75rem; max-width: 46rem; }
+.control-form .full, .control-form > .note { grid-column: 1 / -1; }
+.control-form .field, .control-form .buttons, .control-form > .note { margin: 0; }
+@media (max-width: 640px) { .control-form { grid-template-columns: minmax(0, 1fr); } }
 th { font-size: 0.85rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 th button { padding: 0; border: 0; background: none; font-weight: inherit; }
 th[aria-sort] button { color: var(--ink); }

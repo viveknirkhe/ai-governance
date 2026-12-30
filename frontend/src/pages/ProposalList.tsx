@@ -58,7 +58,7 @@ export function ProposalList({ application }: { application?: Application }) {
   const filtered = [...params.keys()].some((k) => k !== "ordering" && k !== "page");
 
   const columns = COLUMNS.filter(([label]) => !application || label !== "Application");
-  const limited = !me.is_system_admin && !me.is_governance_admin;
+  const limited = !me.is_admin && !me.is_manager;
   const showFilters = !application || filtered || (list.data?.count ?? 0) > 5;
 
   const filter = (key: string, label: string, options: React.ReactNode) => (

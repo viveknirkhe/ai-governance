@@ -5,6 +5,7 @@ x-backend: &backend
   restart: unless-stopped
   environment:
     DEBUG: ${DEBUG:-false}
+    ALLOW_PASSWORD_USERS: ${ALLOW_PASSWORD_USERS:-false}  # test setups only
     SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
     ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost}
     FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}

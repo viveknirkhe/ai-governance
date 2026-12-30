@@ -150,7 +150,7 @@ function NextStep({ proposal: p }: { proposal: Proposal }) {
   if (p.can.advance) return <Advance proposal={p} />;
 
   let message = "";
-  if (p.status === "submitted") message = "Waiting for a governance administrator to confirm the RACI team.";
+  if (p.status === "submitted") message = "Waiting for a manager to confirm the RACI team.";
   if (p.status === "in_review") {
     message = p.waiting_for.length
       ? `Waiting for reviews from ${p.waiting_for.join(", ")}.`

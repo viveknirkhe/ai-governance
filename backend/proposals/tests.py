@@ -2,7 +2,7 @@ from django.core import mail
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounts.models import Department, User
+from accounts.models import Department, Membership, Organization, User
 from audit.models import AppendOnlyError, AuditEvent
 from notifications.models import OutgoingEmail
 from notifications.services import send_next
@@ -10,27 +10,33 @@ from notifications.services import send_next
 from .models import AIModel, AIVendor, Application, Category, Comment, DataSource, Proposal
 
 
+def make_member(organization, email, name, **roles):
+    user = User.objects.create_user(email, name)
+    Membership.objects.create(organization=organization, user=user, **roles)
+    return user
+
+
 class WorkflowTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.department = Department.objects.create(name="Finance")
-        cls.category = Category.objects.create(name="Document processing")
-        cls.app = Application.objects.create(name="SAP Invoicing", is_verified=True)
-        cls.vendor = AIVendor.objects.create(name="Anthropic")
+        cls.org = Organization.objects.create(name="Acme")
+        cls.department = Department.objects.create(organization=cls.org, name="Finance")
+        cls.category = Category.objects.create(organization=cls.org, name="Document processing")
+        cls.app = Application.objects.create(organization=cls.org, name="SAP Invoicing", is_verified=True)
+        cls.vendor = AIVendor.objects.create(organization=cls.org, name="Anthropic")
         cls.model = AIModel.objects.create(
             vendor=cls.vendor, name="Claude Sonnet 5.5", **dict.fromkeys(AIModel.CONTENT_RISKS, "high")
         )
         names = ["proposer", "responsible", "accountable", "consulted", "informed", "outsider", "admin"]
         for name in names:
-            user = User.objects.create_user(
-                f"{name}@example.com", name.title(), is_governance_admin=name == "admin"
-            )
+            user = make_member(cls.org, f"{name}@example.com", name.title(), is_manager=name == "admin")
             setattr(cls, name, user)
-        cls.system_admin = User.objects.create_user("sys@example.com", "System", is_system_admin=True)
+        cls.system_admin = make_member(cls.org, "sys@example.com", "System", is_admin=True)
 
-    def as_(self, user):
+    def as_(self, user, organization=None):
         client = APIClient()
         client.force_authenticate(user)
+        client.credentials(HTTP_X_ORGANIZATION=str((organization or self.org).pk))
         return client
 
     def team(self):
@@ -445,7 +451,7 @@ class ModelLevelTests(WorkflowTestCase):
         self.decide(self.accountable, pk, "approved")
 
     def test_only_the_cio_team_sets_levels_and_it_is_recorded(self):
-        cio = User.objects.create_user("cio@example.com", "CIO", is_cio_team=True)
+        cio = make_member(self.org, "cio@example.com", "CIO", is_cio=True)
         url, body = f"/api/ai-models/{self.model.pk}", {"hate_sensitivity": "low"}
         self.assertEqual(self.as_(self.admin).patch(url, body, format="json").status_code, 403)
         self.assertEqual(self.as_(cio).patch(url, body, format="json").status_code, 200)
@@ -508,7 +514,7 @@ class DataSourceAndModelTests(WorkflowTestCase):
         self.assertEqual(data["version"], 2)
 
     def test_only_the_cio_team_manages_models(self):
-        cio = User.objects.create_user("cio@example.com", "CIO", is_cio_team=True)
+        cio = make_member(self.org, "cio@example.com", "CIO", is_cio=True)
         body = {"vendor": self.vendor.pk, "name": "Claude Opus 5.5"}
         self.assertEqual(self.as_(self.admin).post("/api/ai-models", body, format="json").status_code, 403)
         self.assertEqual(self.as_(cio).post("/api/ai-models", body, format="json").status_code, 201)

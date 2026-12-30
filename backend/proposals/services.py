@@ -115,7 +115,8 @@ def _team_changes(before, after):
 
 @transaction.atomic
 def create(request, data, benefits, members, data_sources=None):
-    proposal = Proposal(proposer=request.user, **data)
+    organization = request.user.membership.organization
+    proposal = Proposal(organization=organization, proposer=request.user, **data)
     if proposal.any_ai_model:
         proposal.ai_model = None
     proposal.save()
@@ -184,7 +185,7 @@ def submit(request, pk):
     proposal.save()
     record(request, "proposal.submitted", f"Submitted version {proposal.version}", proposal=proposal)
     if proposal.status == S.SUBMITTED:
-        emails.team_needs_confirming(proposal, User.objects.governance_admins())
+        emails.team_needs_confirming(proposal, User.objects.managers(proposal.organization_id))
     else:
         emails.new_version(proposal, outstanding_reviewers(proposal), editor=request.user)
     return proposal

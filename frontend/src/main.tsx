@@ -2,7 +2,7 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@ta
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
-import { ApiError } from "./api";
+import { ApiError, organizationId } from "./api";
 import { App } from "./App";
 import "./styles.css";
 
@@ -24,7 +24,7 @@ const client = new QueryClient({
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={client}>
-      <BrowserRouter>
+      <BrowserRouter basename={organizationId === null ? "/" : `/o/${organizationId}`}>
         <App />
       </BrowserRouter>
     </QueryClientProvider>

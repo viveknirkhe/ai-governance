@@ -31,6 +31,12 @@ const cookie = (name: string) =>
     .find((c) => c.startsWith(`${name}=`))
     ?.slice(name.length + 1) ?? "";
 
+/**
+ * The organization being worked in, from the address: /o/3/proposals. Changing it reloads the page,
+ * so nothing cached for one organization is ever shown in another, and each tab keeps its own.
+ */
+export const organizationId = Number(window.location.pathname.match(/^\/o\/(\d+)(\/|$)/)?.[1]) || null;
+
 export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   let response: Response;
   try {
@@ -38,6 +44,7 @@ export async function api<T>(path: string, method = "GET", body?: unknown): Prom
       method,
       headers: {
         Accept: "application/json",
+        ...(organizationId !== null && { "X-Organization": String(organizationId) }),
         ...(method !== "GET" && { "Content-Type": "application/json", "X-CSRFToken": cookie("csrftoken") }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),

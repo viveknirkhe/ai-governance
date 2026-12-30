@@ -11,6 +11,7 @@ const AREAS = {
   "proposal.": "Proposals", "team.": "RACI teams", "review.": "Reviews", "decision.": "Decisions",
   "comment.": "Comments", "auth.": "Sign-in", "user.": "People", "application.": "Applications",
   "department.": "Departments", "category.": "Categories", "ai_vendor.": "AI vendors", "ai_model.": "AI models",
+  "organization.": "Organization",
 };
 
 export function AuditLog() {

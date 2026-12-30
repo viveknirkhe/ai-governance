@@ -2,6 +2,7 @@ import re
 
 from rest_framework import serializers
 
+from accounts.fields import OrganizationRelatedField, UniqueNameInOrganization, organization_of
 from accounts.models import Department, User
 
 from .models import (
@@ -11,7 +12,7 @@ from .models import (
 from .rules import NEXT_STAGE, abilities, comment_abilities, model_problem, outstanding_reviewers, role_of, suitable_models
 
 
-class CategorySerializer(serializers.ModelSerializer):
+class CategorySerializer(UniqueNameInOrganization, serializers.ModelSerializer):
     class Meta:
         model = Category
         fields = ["id", "name", "is_active"]
@@ -36,7 +37,7 @@ def deployment_url_field():
     return serializers.URLField(max_length=500, allow_blank=True, required=False)
 
 
-class ApplicationSerializer(serializers.ModelSerializer):
+class ApplicationSerializer(UniqueNameInOrganization, serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.full_name", default=None, read_only=True)
     source_repo_url = repo_url_field()
     test_deployment_url = deployment_url_field()
@@ -70,13 +71,14 @@ class ApplicationSerializer(serializers.ModelSerializer):
         return self._total(application, "approved_cost")
 
 
-class AIVendorSerializer(serializers.ModelSerializer):
+class AIVendorSerializer(UniqueNameInOrganization, serializers.ModelSerializer):
     class Meta:
         model = AIVendor
         fields = ["id", "name", "is_active"]
 
 
 class AIModelSerializer(serializers.ModelSerializer):
+    vendor = OrganizationRelatedField(queryset=AIVendor.objects.all())
     vendor_name = serializers.CharField(source="vendor.name", read_only=True)
 
     class Meta:
@@ -109,14 +111,24 @@ class BenefitSerializer(serializers.ModelSerializer):
 
 
 class TeamMemberSerializer(serializers.ModelSerializer):
-    user = serializers.PrimaryKeyRelatedField(queryset=User.objects.filter(is_active=True))
+    user = OrganizationRelatedField(
+        queryset=User.objects.filter(is_active=True, memberships__is_active=True),
+        lookup="memberships__organization",
+    )
     full_name = serializers.CharField(source="user.full_name", read_only=True)
     email = serializers.CharField(source="user.email", read_only=True)
-    is_active = serializers.BooleanField(source="user.is_active", read_only=True)
+    is_active = serializers.SerializerMethodField()
 
     class Meta:
         model = TeamMember
         fields = ["user", "role", "full_name", "email", "is_active"]
+
+    def get_is_active(self, member) -> bool:
+        """Still able to use the organization, so able to do their part."""
+        if "member_ids" not in self.context:
+            members = User.objects.members(organization_of(self).pk)
+            self.context["member_ids"] = set(members.values_list("pk", flat=True))
+        return member.user_id in self.context["member_ids"]
 
 
 class ReviewSerializer(serializers.ModelSerializer):
@@ -179,19 +191,20 @@ LONG_TEXT = {"max_length": 10000}
 class ProposalSerializer(serializers.ModelSerializer):
     """Reads and writes a whole proposal. Saving is done by proposals.services."""
 
-    application = serializers.PrimaryKeyRelatedField(
+    application = OrganizationRelatedField(
         queryset=Application.objects.all(), allow_null=True, required=False
     )
-    department = serializers.PrimaryKeyRelatedField(
+    department = OrganizationRelatedField(
         queryset=Department.objects.all(), allow_null=True, required=False
     )
-    category = serializers.PrimaryKeyRelatedField(
+    category = OrganizationRelatedField(
         queryset=Category.objects.all(), allow_null=True, required=False
     )
     benefits = BenefitSerializer(many=True, required=False, max_length=30)
     data_sources = DataSourceSerializer(many=True, required=False, max_length=50)
-    ai_model = serializers.PrimaryKeyRelatedField(
-        queryset=AIModel.objects.select_related("vendor"), allow_null=True, required=False
+    ai_model = OrganizationRelatedField(
+        queryset=AIModel.objects.select_related("vendor"), lookup="vendor__organization",
+        allow_null=True, required=False,
     )
     ai_model_name = serializers.CharField(source="ai_model.__str__", default=None, read_only=True)
     team = TeamMemberSerializer(many=True, required=False, max_length=50)

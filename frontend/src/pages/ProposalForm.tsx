@@ -377,7 +377,7 @@ function Editor({ proposal, application }: { proposal?: Proposal; application?: 
 
       {teamEditable && (
         <Section title="Suggested RACI team" about="team" proposal={proposal}
-          intro="Choose one Accountable person and at least one Responsible person. A governance administrator confirms the team before anyone is notified.">
+          intro="Choose one Accountable person and at least one Responsible person. A manager confirms the team before anyone is notified.">
           <TeamEditor rows={team} onChange={(rows) => { touch("team"); setTeam(rows); }} proposer={proposal?.proposer ?? me.id} error={problem("team")} />
         </Section>
       )}

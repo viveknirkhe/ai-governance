@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     "audit",
     "notifications",
     "proposals",
+    "trustbar",
 ]
 
 MIDDLEWARE = [
@@ -75,6 +76,9 @@ DATABASES = {
 # later, add an authentication backend that maps the verified email address to
 # an existing active User. Nothing else depends on how someone signed in.
 AUTH_USER_MODEL = "accounts.User"
+# For testing: lets admins create people with a password, without sending an invitation. Keep it off
+# where real customers are. Whoever sets a password knows it, and a sign-in can join other organizations.
+ALLOW_PASSWORD_USERS = env_bool("ALLOW_PASSWORD_USERS", DEBUG)
 AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.ModelBackend"]
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -115,7 +119,7 @@ CACHES = {
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"],
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_PERMISSION_CLASSES": ["accounts.permissions.IsMember"],  # see that module
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "DEFAULT_PAGINATION_CLASS": "config.pagination.Pagination",

@@ -2,20 +2,21 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from accounts.models import Department, User
+from accounts.models import Department, Membership, Organization, User
 from proposals import services
 from proposals.models import AIModel, AIVendor, Application, Category, TeamMember
+from trustbar.services import add_default_controls
 
 PASSWORD = "demo-password-123"
 PEOPLE = [
-    ("admin@demo.local", "Asha Rao", "IT", "Governance lead", {"is_system_admin": True, "is_governance_admin": True}),
+    ("admin@demo.local", "Asha Rao", "IT", "Governance lead", {"is_admin": True, "is_manager": True}),
     ("manager@demo.local", "Daniel Kim", "Finance", "Finance operations manager", {}),
     ("support@demo.local", "Lena Fischer", "Customer Support", "Support director", {}),
     ("responsible@demo.local", "Marcus Bell", "Engineering", "Platform engineering manager", {}),
     ("accountable@demo.local", "Sofia Alvarez", "Finance", "Chief financial officer", {}),
     ("consulted@demo.local", "Tom Okafor", "Legal", "Privacy counsel", {}),
     ("informed@demo.local", "Grace Lin", "Operations", "Operations director", {}),
-    ("cio@demo.local", "Priya Nair", "IT", "Chief information officer", {"is_cio_team": True}),
+    ("cio@demo.local", "Priya Nair", "IT", "Chief information officer", {"is_cio": True}),
 ]
 
 
@@ -37,14 +38,32 @@ class Command(BaseCommand):
         if User.objects.filter(email="admin@demo.local").exists():
             raise CommandError("Demo data has already been added.")
 
+        organization = Organization.objects.create(name="Demo organization")
+
+        def department_named(name):
+            return Department.objects.get_or_create(organization=organization, name=name)[0]
+
         users = {}
         for email, name, department, title, flags in PEOPLE:
-            users[email.split("@")[0]] = User.objects.create_user(
-                email, name, PASSWORD, job_title=title,
-                department=Department.objects.get_or_create(name=department)[0], **flags,
+            user = User.objects.create_user(
+                email, name, PASSWORD, is_platform_operator=email.startswith("admin@")
             )
+            user.membership = Membership.objects.create(
+                organization=organization, user=user, job_title=title,
+                department=department_named(department), **flags,
+            )
+            users[email.split("@")[0]] = user
+        # A second organization, with nothing in it, that one person also belongs to.
+        other = Organization.objects.create(name="Second demo organization")
+        for each in (organization, other):
+            add_default_controls(each)
+        Membership.objects.create(organization=other, user=users["admin"], is_admin=True, is_manager=True)
+        Membership.objects.create(organization=other, user=users["consulted"])
+
         apps = {
-            name: Application.objects.create(name=name, kind=kind, is_verified=True, created_by=users["admin"])
+            name: Application.objects.create(
+                organization=organization, name=name, kind=kind, is_verified=True, created_by=users["admin"]
+            )
             for name, kind in [("SAP Invoicing", "system"), ("Customer Help Center", "application"),
                                ("Contract Repository", "service")]
         }
@@ -60,7 +79,7 @@ class Command(BaseCommand):
             ("Anthropic", ["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5"]),
             ("Microsoft", ["Azure AI Document Intelligence"]),
         ]:
-            maker = AIVendor.objects.create(name=vendor)
+            maker = AIVendor.objects.create(organization=organization, name=vendor)
             for name in names:
                 models[name] = AIModel.objects.create(
                     vendor=maker, name=name, **dict.fromkeys(AIModel.CONTENT_RISKS, tested.get(name, ""))
@@ -76,8 +95,8 @@ class Command(BaseCommand):
         def propose(who, title, app, department, category, **extra):
             data = {
                 "title": title, "application": apps[app],
-                "department": Department.objects.get_or_create(name=department)[0],
-                "category": Category.objects.get_or_create(name=category)[0], **extra,
+                "department": department_named(department),
+                "category": Category.objects.get_or_create(organization=organization, name=category)[0], **extra,
             }
             benefits = data.pop("benefits")
             sources = data.pop("data_sources")

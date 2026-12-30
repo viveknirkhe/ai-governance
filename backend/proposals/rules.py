@@ -2,6 +2,8 @@
 
 from rest_framework.exceptions import ValidationError
 
+from accounts.models import User
+
 from .models import AIModel, Proposal, TeamMember
 
 S = Proposal.Status
@@ -32,7 +34,8 @@ def abilities(proposal, user):
     status = proposal.status
     role = role_of(proposal, user)
     proposer = proposal.proposer_id == user.pk
-    admin = user.is_governance_admin
+    membership = user.membership
+    admin = membership.organization_id == proposal.organization_id and membership.is_manager
     in_review = status == S.IN_REVIEW
     open_statuses = {S.SUBMITTED, S.IN_REVIEW, S.CHANGES_REQUESTED}
     author = proposer or role == Role.RESPONSIBLE
@@ -115,7 +118,9 @@ REQUIRED_IF_EXTERNAL = {
 
 def suitable_models(proposal):
     """Available models the CIO team has approved for every level this proposal needs."""
-    models = AIModel.objects.select_related("vendor").filter(is_active=True, vendor__is_active=True)
+    models = AIModel.objects.select_related("vendor").filter(
+        vendor__organization=proposal.organization_id, is_active=True, vendor__is_active=True
+    )
     return [m for m in models if not m.shortfalls(proposal)]
 
 
@@ -166,7 +171,8 @@ def check_team(proposal, members):
         problems.append("Choose exactly one Accountable person.")
     if Role.RESPONSIBLE not in roles:
         problems.append("Choose at least one Responsible person.")
-    inactive = [user.full_name for user, _ in members if not user.is_active]
+    current = set(User.objects.members(proposal.organization_id).values_list("pk", flat=True))
+    inactive = [user.full_name for user, _ in members if user.pk not in current]
     if inactive:
         problems.append(f"No longer active, please replace: {', '.join(inactive)}.")
     if problems:
