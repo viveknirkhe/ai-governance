@@ -21,6 +21,12 @@ x-backend: &backend
     EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
     EMAIL_USE_TLS: ${EMAIL_USE_TLS:-false}
     DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-AI Governance <no-reply@example.com>}
+    AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}  # used by the AI register
+    AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
+    AZURE_OPENAI_DEPLOYMENT: ${AZURE_OPENAI_DEPLOYMENT:-}
+    AI_SCAN_EFFORT: ${AI_SCAN_EFFORT:-}
+    REPO_CLONE_ROOT: /repos
+    AI_SCAN_INTERVAL_HOURS: ${AI_SCAN_INTERVAL_HOURS:-24}
 
 services:
   db:
@@ -52,6 +58,13 @@ services:
   email-worker:
     <<: *backend
     command: python manage.py send_emails --watch
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  register-worker:
+    <<: *backend
+    command: python manage.py scan_repos --watch
+    volumes: ["${REPO_CLONES:-./repos}:/repos:ro"]  # local clones, in /repos/<organization id>/
     depends_on:
       migrate: { condition: service_completed_successfully }
 

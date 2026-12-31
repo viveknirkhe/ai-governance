@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from accounts.fields import OrganizationRelatedField, UniqueNameInOrganization, organization_of
 from accounts.models import Department, User
+from airegister.repo import local_path_problem
 
 from .models import (
     AIModel, AIVendor, Application, Benefit, Category, Comment, DataSource, Decision, Milestone, Proposal, Review,
@@ -50,10 +51,20 @@ class ApplicationSerializer(UniqueNameInOrganization, serializers.ModelSerialize
     class Meta:
         model = Application
         fields = [
-            "id", "name", "kind", "description", "source_repo_url", "test_deployment_url", "deployment_url", "is_verified", "is_active",
+            "id", "name", "kind", "description", "source_repo_url", "local_repo_path", "test_deployment_url", "deployment_url", "is_verified", "is_active",
             "created_by_name",
             "proposal_count", "in_progress_count", "approved_count", "approved_cost",
         ]
+
+    def validate_local_repo_path(self, value):
+        if value and value != getattr(self.instance, "local_repo_path", ""):
+            membership = self.context["request"].user.membership
+            if not membership.is_manager:
+                raise serializers.ValidationError("Only a manager can set a local clone.")
+            problem = local_path_problem(value, membership.organization_id)
+            if problem:
+                raise serializers.ValidationError(problem)
+        return value
 
     def _total(self, application, name):
         return getattr(application, name, None) or 0  # none for an application just added

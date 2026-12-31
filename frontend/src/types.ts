@@ -63,6 +63,8 @@ export interface Application extends Lookup {
   description: string;
   /** Compliance tools check this code, and monitor this deployment. */
   source_repo_url: string;
+  /** A clone on the server, read when the address is missing or unreachable. */
+  local_repo_path: string;
   test_deployment_url: string;
   deployment_url: string;
   is_verified: boolean;
@@ -253,4 +255,40 @@ export interface TrustBar {
   /** The CIO's only: what the draft would change, and default controls not yet taken. */
   pending?: { added: string[]; changed: string[]; removed: string[] };
   missing_defaults?: string[];
+}
+export interface AIUse {
+  id: number;
+  name: string;
+  purpose: string;
+  vendor: string;
+  model: string;
+  prompt: string;
+  files: string[];
+  /** The approved use case that covers it, if any. */
+  proposal: number | null;
+  proposal_reference: string | null;
+  proposal_title: string | null;
+  model_check: "same" | "different" | "unknown";
+  match_reason: string;
+  first_seen: string;
+  last_seen: string;
+}
+export interface RepoScan {
+  status: "waiting" | "running" | "ok" | "failed";
+  requested_at: string | null;
+  finished_at: string | null;
+  scanned_at: string | null;
+  error: string;
+  source: "" | "remote" | "local";
+  commit: string;
+  complete: boolean;
+  notes: string;
+}
+export interface RegisterRow {
+  id: number;
+  name: string;
+  is_verified: boolean;
+  has_repository: boolean;
+  scan: RepoScan | null;
+  uses: AIUse[];
 }

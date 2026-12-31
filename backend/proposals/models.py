@@ -41,6 +41,8 @@ class Application(models.Model):
     is_active = models.BooleanField(default=True)
     # Compliance tools read these: the code is checked for the approved model, the deployment is monitored.
     source_repo_url = models.CharField(max_length=500, blank=True)
+    # A clone on the server, used when the address is not given or can't be reached.
+    local_repo_path = models.CharField(max_length=500, blank=True)
     test_deployment_url = models.URLField(max_length=500, blank=True)
     deployment_url = models.URLField(max_length=500, blank=True)  # production
     created_by = models.ForeignKey(USER, null=True, on_delete=models.PROTECT, related_name="+")

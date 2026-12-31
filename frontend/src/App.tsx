@@ -10,6 +10,7 @@ import { Lists } from "./pages/Lists";
 import { MyActions } from "./pages/MyActions";
 import { People } from "./pages/People";
 import { Platform } from "./pages/Platform";
+import { Register } from "./pages/Register";
 import { ProposalForm } from "./pages/ProposalForm";
 import { ProposalList } from "./pages/ProposalList";
 import { ProposalPage } from "./pages/ProposalPage";
@@ -110,6 +111,7 @@ function SignedIn() {
         <Route path="proposals/:id" element={<ProposalPage />} />
         <Route path="proposals/:id/edit" element={<ProposalForm key="edit" />} />
         <Route path="trust-bar" element={<TrustBar />} />
+        {(me.is_admin || me.is_manager || me.is_cio) && <Route path="register" element={<Register />} />}
         {me.is_manager && <Route path="lists" element={<Lists />} />}
         {me.is_cio && <Route path="ai-models" element={<AIModels />} />}
         {(me.is_admin || me.is_platform_operator) && <Route path="people" element={<People />} />}
@@ -150,6 +152,7 @@ function Layout() {
           <NavLink to="/applications">Applications</NavLink>
           <NavLink to="/proposals">All proposals</NavLink>
           <NavLink to="/trust-bar">Trust bar</NavLink>
+          {(me.is_admin || me.is_manager || me.is_cio) && <NavLink to="/register">AI register</NavLink>}
           {me.is_manager && <NavLink to="/lists">Lists</NavLink>}
           {me.is_cio && <NavLink to="/ai-models">AI models</NavLink>}
           {me.is_admin && <NavLink to="/people">People</NavLink>}

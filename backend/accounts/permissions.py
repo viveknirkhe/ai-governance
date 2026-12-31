@@ -79,6 +79,13 @@ class IsAdminOrManager(IsMember):
         return membership.is_admin or membership.is_manager
 
 
+class IsOversight(IsMember):
+    role_message = "Only a manager, administrator or the CIO team can see this."
+
+    def allows(self, request, membership):
+        return membership.is_admin or membership.is_manager or membership.is_cio
+
+
 class CioOrReadOnly(IsMember):
     role_message = "Only the CIO team can change this."
 

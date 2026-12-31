@@ -129,6 +129,7 @@ export const FIELD: Record<string, string> = {
   is_admin: "Admin",
   is_manager: "Manager",
   statement: "Control",
+  shadow_ai: "Shadow AI",
   short_name: "Short name",
   lowest_tier: "Lowest risk tier",
   critical_from: "Critical from",

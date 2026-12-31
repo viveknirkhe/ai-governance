@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "notifications",
     "proposals",
     "trustbar",
+    "airegister",
 ]
 
 MIDDLEWARE = [
@@ -146,6 +147,22 @@ EMAIL_TIMEOUT = 20
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "AI Governance <no-reply@example.com>")
 EMAIL_MAX_ATTEMPTS = 8
 
+# --- AI register -------------------------------------------------------------
+# The background agent that reads application repositories. It sends code to the model
+# deployed in your Azure OpenAI resource.
+AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "")  # https://<resource>.openai.azure.com/
+# Leave empty to sign in with Microsoft Entra ID instead: `az login`, or a managed identity in Azure.
+AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY", "")
+AZURE_OPENAI_DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT", "")  # the deployment's name
+AI_SCAN_EFFORT = os.getenv("AI_SCAN_EFFORT", "")  # reasoning effort, for reasoning models only
+AI_SCAN_MAX_TURNS = int(os.getenv("AI_SCAN_MAX_TURNS", "60"))  # for each batch of files
+AI_SCAN_INTERVAL_HOURS = float(os.getenv("AI_SCAN_INTERVAL_HOURS", "24"))
+# Local clones are kept in REPO_CLONE_ROOT/<organization id>/. Testing setups may use any folder.
+REPO_CLONE_ROOT = os.getenv("REPO_CLONE_ROOT", "")
+ALLOW_ANY_REPO_PATH = env_bool("ALLOW_ANY_REPO_PATH", DEBUG)
+# Whether git may use the server's own credentials, which every organization would share.
+SCAN_USE_GIT_CREDENTIALS = env_bool("SCAN_USE_GIT_CREDENTIALS", DEBUG)
+
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_TZ = True
@@ -156,4 +173,6 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {"console": {"class": "logging.StreamHandler"}},
     "root": {"handlers": ["console"], "level": "INFO"},
+    # Every request and sign-in attempt would otherwise drown the AI register's progress.
+    "loggers": {name: {"level": "WARNING"} for name in ("azure", "httpx", "httpx2")},
 }

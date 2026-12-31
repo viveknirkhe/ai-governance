@@ -146,6 +146,7 @@ export function ApplicationPage() {
             {a.description && <p className="prose about">{a.description}</p>}
             <dl className="addresses">
               {address("Source repository", a.source_repo_url)}
+              {a.local_repo_path && address("Local clone", a.local_repo_path)}
               {address("Test deployment URL", a.test_deployment_url)}
               {address("Production deployment URL", a.deployment_url)}
             </dl>
@@ -182,12 +183,14 @@ function ApplicationForm({ application, onSaved, onCancel }: {
   const [kind, setKind] = useState<string>(application?.kind ?? "application");
   const [description, setDescription] = useState(application?.description ?? "");
   const [repo, setRepo] = useState(application?.source_repo_url ?? "");
+  const [clone, setClone] = useState(application?.local_repo_path ?? "");
+  const me = useMe();
   const [testUrl, setTestUrl] = useState(application?.test_deployment_url ?? "");
   const [url, setUrl] = useState(application?.deployment_url ?? "");
   const save = useMutation({
     mutationFn: () => {
       const body = { name, kind, description, source_repo_url: repo.trim(), test_deployment_url: testUrl.trim(),
-        deployment_url: url.trim() };
+        deployment_url: url.trim(), ...(me.is_manager && { local_repo_path: clone.trim() }) };
       return application
         ? api<Application>(`applications/${application.id}`, "PATCH", body)
         : api<Application>("applications", "POST", body);
@@ -220,6 +223,15 @@ function ApplicationForm({ application, onSaved, onCancel }: {
         error={fieldError(save.error, "source_repo_url")}>
         <input maxLength={500} value={repo} onChange={(e) => setRepo(e.target.value)} />
       </Field>
+      {me.is_manager && (
+        <Field label="Local clone" hint="A folder on the server holding a clone, used when the address above is missing or can't be reached."
+          error={fieldError(save.error, "local_repo_path")}>
+          <input maxLength={500} value={clone} onChange={(e) => setClone(e.target.value)} />
+        </Field>
+      )}
+      {!me.is_manager && (
+        <p className="hint">If the repository can't be reached, a manager can give a local clone folder instead.</p>
+      )}
       <div className="columns">
         <Field label="Test deployment URL" hint="For example https://app-test.company.com"
           error={fieldError(save.error, "test_deployment_url")}>

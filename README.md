@@ -76,6 +76,20 @@ Rules worth knowing:
 
 These rules are in `backend/proposals/rules.py`.
 
+## AI register
+
+The register lists, for each application, every use of AI found in its code: what it is for, the vendor and model, the prompt where it is easy to find, and where it is. Each use is marked approved (an approved use case covers its purpose, with whether the model is the one approved) or **Shadow AI**.
+
+- To miss nothing, every committed file that mentions AI is listed by a plain search first. The agent works through them in batches and must put each in a finding or set it aside with a reason; otherwise the scan is marked incomplete. AI that leaves no such words in the code can still be missed (`AI_MARKERS` in `backend/airegister/repo.py`).
+
+- A background agent does this: `python manage.py scan_repos --watch`. It scans each application daily (`AI_SCAN_INTERVAL_HOURS`), and on **Scan now**. Unchanged code is not scanned again, but new approvals are compared.
+- It reads the repository address, or the local clone if the address is missing or can't be reached. Only active applications a manager has verified are scanned.
+- **Code is sent to your Azure OpenAI resource.** Set `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT`, then sign in with `az login` (in Azure, use a managed identity). The identity needs the **Cognitive Services OpenAI User** role on the resource. A key in `AZURE_OPENAI_API_KEY` works too, and is the simple option under Docker, where the container can't use your `az login`. The deployment must support the Responses API, function tools and structured outputs. Requests are made with `store=False`; Azure's own abuse monitoring terms still apply. Files that usually hold secrets are never read, and strings that look like keys or passwords are masked, but no masking is certain.
+- Local clones: managers set the folder. Outside testing it must be under `REPO_CLONE_ROOT/<organization id>/`.
+- Private remote repositories need git credentials on the server. All organizations would share them, so this is off unless `DEBUG` or `SCAN_USE_GIT_CREDENTIALS` is on.
+- Findings and matches are an AI's judgement. Check them before acting; a scan can miss uses.
+- The register is visible to managers, administrators and the CIO.
+
 ## For compliance tools
 
 The compliance tools read the database directly. Give them a MySQL user that can only read, for example `GRANT SELECT ON ai_governance.* TO 'compliance'@'%';`. **That user can read every organization's data.** Every row a tool reads or reports must be kept to its `organization_id`, and a customer must never be given this database access. They should never write to it: every change has to go through the app, so that it is checked and recorded.

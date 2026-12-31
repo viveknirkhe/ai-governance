@@ -65,7 +65,7 @@ class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
     queryset = Application.objects.select_related("created_by")
     serializer_class = ApplicationSerializer
     label = "application"
-    audited_fields = ["name", "kind", "description", "source_repo_url", "test_deployment_url", "deployment_url", "is_verified", "is_active"]
+    audited_fields = ["name", "kind", "description", "source_repo_url", "local_repo_path", "test_deployment_url", "deployment_url", "is_verified", "is_active"]
 
     def get_permissions(self):
         # Anyone can add a missing application; only managers can change one.
