@@ -192,9 +192,9 @@ function Advance({ proposal: p }: { proposal: Proposal }) {
     value: form[key], onChange: (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value }),
   });
   const development = stage === "development_complete";
-  const needsRepo = development && !p.application_repo;
-  const needsTestUrl = stage === "test_deployed" && !p.application_test_url;
-  const needsUrl = stage === "production_deployed" && !p.application_deployment_url;
+  const needsRepo = development && p.application_repos.length === 0;
+  const needsTestUrl = stage === "test_deployed" && p.application_test_urls.length === 0;
+  const needsUrl = stage === "production_deployed" && p.application_deployment_urls.length === 0;
   const savedOn = `It is saved on ${p.application_name}, and used for all of its use cases.`;
   return (
     <form className="step todo" onSubmit={(e) => {
@@ -210,7 +210,7 @@ function Advance({ proposal: p }: { proposal: Proposal }) {
           <input required maxLength={500} {...set("source_repo_url")} />
         </Field>
       )}
-      {development && p.application_repo && <p className="muted">Repository: {p.application_repo}</p>}
+      {development && !needsRepo && <p className="muted">Code is in: {p.application_repos.join(", ")}</p>}
       {needsTestUrl && (
         <Field label="Test deployment URL" hint={`The address of the test environment. ${savedOn}`}
           error={fieldError(advance.error, "test_deployment_url")}>
@@ -242,10 +242,13 @@ function Advance({ proposal: p }: { proposal: Proposal }) {
 function Delivery({ proposal: p }: { proposal: Proposal }) {
   if (!APPROVED_STAGES.includes(p.status)) return null;
   const reached = new Map(p.milestones.map((m) => [m.stage, m]));
-  const address = (label: string, value: string | null) => (
+  const address = (label: string, values: string[]) => (
     <div>
       <dt>{label}</dt>
-      <dd>{!value ? "Not given yet" : isLink(value) ? <a href={value} target="_blank" rel="noreferrer noopener">{value}</a> : value}</dd>
+      {values.length === 0 && <dd>Not given yet</dd>}
+      {values.map((value) => (
+        <dd key={value}>{isLink(value) ? <a href={value} target="_blank" rel="noreferrer noopener">{value}</a> : value}</dd>
+      ))}
     </div>
   );
   return (
@@ -269,9 +272,9 @@ function Delivery({ proposal: p }: { proposal: Proposal }) {
         })}
       </ol>
       <dl>
-        {address("Source repository", p.application_repo)}
-        {address("Test deployment URL", p.application_test_url)}
-        {address("Production deployment URL", p.application_deployment_url)}
+        {address("Repositories", p.application_repos)}
+        {address("Test URLs", p.application_test_urls)}
+        {address("Production URLs", p.application_deployment_urls)}
       </dl>
     </section>
   );

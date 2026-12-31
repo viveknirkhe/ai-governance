@@ -12,7 +12,7 @@ from config.exceptions import Conflict
 from proposals.models import Application
 
 from .models import AIUse, RepoScan
-from .services import scannable
+from .services import queue, scannable
 
 
 class AIUseSerializer(serializers.ModelSerializer):
@@ -36,33 +36,40 @@ class ScanSerializer(serializers.ModelSerializer):
 
 
 class RegisterView(APIView):
-    """Every application with the AI found in its code. For managers, administrators and the CIO."""
+    """Every application, with the AI found in each of its repositories. For oversight roles."""
 
     permission_classes = [IsOversight]
 
     def get(self, request):
         current = AIUse.objects.filter(removed_at__isnull=True).select_related("proposal")
-        applications = (
-            Application.objects.filter(organization=request.user.membership.organization, is_active=True)
-            .select_related("scan")
-            .prefetch_related(Prefetch("ai_uses", queryset=current, to_attr="current_uses"))
+        applications = Application.objects.filter(
+            organization=request.user.membership.organization, is_active=True
+        ).prefetch_related(
+            "repositories__scan", Prefetch("repositories__ai_uses", queryset=current, to_attr="current_uses")
         )
         rows = []
         for application in applications:
-            scan = getattr(application, "scan", None)
+            repositories = []
+            for repository in application.repositories.all():
+                scan = getattr(repository, "scan", None)
+                repositories.append({
+                    "id": repository.pk,
+                    "name": repository.name,
+                    "location": str(repository),
+                    "scan": ScanSerializer(scan).data if scan else None,
+                    "uses": AIUseSerializer(repository.current_uses, many=True).data,
+                })
             rows.append({
                 "id": application.pk,
                 "name": application.name,
                 "is_verified": application.is_verified,
-                "has_repository": bool(application.source_repo_url or application.local_repo_path),
-                "scan": ScanSerializer(scan).data if scan else None,
-                "uses": AIUseSerializer(application.current_uses, many=True).data,
+                "repositories": repositories,
             })
         return Response(rows)
 
 
 class ScanNowView(APIView):
-    """Ask the background agent to scan an application at its next check."""
+    """Ask the background agent to scan all of an application's repositories at its next check."""
 
     permission_classes = [IsOversight]
 
@@ -70,9 +77,10 @@ class ScanNowView(APIView):
     def post(self, request, pk):
         organization = request.user.membership.organization
         application = get_object_or_404(Application, pk=pk, organization=organization)
-        if not scannable().filter(pk=application.pk).exists():
+        repositories = list(scannable().filter(application=application).select_related("application"))
+        if not repositories:
             raise Conflict("Only a verified, active application with a repository can be scanned.")
-        scan, _ = RepoScan.objects.get_or_create(application=application, organization=organization)
-        RepoScan.objects.filter(pk=scan.pk).update(requested_at=timezone.now())
+        for repository in repositories:
+            RepoScan.objects.filter(pk=queue(repository).pk).update(requested_at=timezone.now())
         record(request, "register.scan_requested", f"Asked for a scan of {application}", target=application)
         return Response({"detail": "The scan is queued."}, status=status.HTTP_202_ACCEPTED)

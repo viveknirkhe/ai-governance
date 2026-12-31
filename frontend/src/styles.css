@@ -245,6 +245,11 @@ details summary { color: var(--accent); cursor: pointer; font-size: 0.9rem; }
 .addresses { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.6rem 1.5rem; margin-bottom: 1rem; }
 .addresses dt { color: var(--muted); font-size: 0.88rem; }
 .addresses dd { overflow-wrap: anywhere; }
+.address-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 0.5rem; }
+.address-row input { flex: 1 1 260px; width: auto; }
+.address-row select { width: auto; }
+.repository { margin-top: 1rem; }
+.repository h3 { overflow-wrap: anywhere; }
 /* AI register */
 .tag.unapproved { background: var(--bad-tint); color: var(--bad); }
 table.register td.main { width: 42%; }

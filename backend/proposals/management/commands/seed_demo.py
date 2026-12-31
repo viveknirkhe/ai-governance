@@ -68,10 +68,11 @@ class Command(BaseCommand):
                                ("Contract Repository", "service")]
         }
         # Example addresses, for the compliance tools.
-        apps["SAP Invoicing"].source_repo_url = "https://git.example.com/finance/sap-invoicing"
-        apps["SAP Invoicing"].test_deployment_url = "https://invoicing-test.example.com"
-        apps["SAP Invoicing"].deployment_url = "https://invoicing.example.com"
-        apps["SAP Invoicing"].save()
+        invoicing = apps["SAP Invoicing"]
+        for name in ["sap-invoicing", "invoice-matcher"]:
+            invoicing.repositories.create(url=f"https://git.example.com/finance/{name}")
+        invoicing.deployments.create(environment="test", url="https://invoicing-test.example.com")
+        invoicing.deployments.create(environment="production", url="https://invoicing.example.com")
         # Example levels only. Models not listed here haven't been tested.
         tested = {"Claude Opus 5.5": "high", "Claude Sonnet 5.5": "high", "Claude Haiku 5.5": "medium"}
         models = {}

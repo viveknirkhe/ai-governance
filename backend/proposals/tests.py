@@ -624,7 +624,7 @@ class DeliveryStageTests(WorkflowTestCase):
         data = self.advance(self.proposer, pk, "development_complete", reference="PR #42",
                             source_repo_url="git@github.com:company/sap-invoicing.git")
         self.assertEqual(data["status"], "development_complete")
-        self.assertEqual(data["application_repo"], "git@github.com:company/sap-invoicing.git")
+        self.assertEqual(data["application_repos"], ["git@github.com:company/sap-invoicing.git"])
         self.assertEqual(data["milestones"][0]["reference"], "PR #42")
         self.assertEqual(self.emailed(), ["Accountable", "Consulted", "Informed", "Responsible"])
         self.assertTrue(AuditEvent.objects.filter(action="application.updated", target_id=str(self.app.pk)).exists())
@@ -642,17 +642,18 @@ class DeliveryStageTests(WorkflowTestCase):
         self.advance(self.responsible, pk, "production_deployed", expect=403)
 
         app = self.as_(self.proposer).get(f"/api/applications/{self.app.pk}").data
+        self.assertEqual(app["approved_count"], 1)
         self.assertEqual(
-            (app["approved_count"], app["test_deployment_url"], app["deployment_url"]),
-            (1, "https://invoicing-uat.example.com", "https://invoicing.example.com"),
+            [(d["environment"], d["url"]) for d in app["deployments"]],
+            [("test", "https://invoicing-uat.example.com"), ("production", "https://invoicing.example.com")],
         )
 
     def test_an_existing_repository_is_not_replaced(self):
-        Application.objects.filter(pk=self.app.pk).update(source_repo_url="https://git.example.com/sap")
+        self.app.repositories.create(url="https://git.example.com/sap")
         pk = self.approved()
         data = self.advance(self.proposer, pk, "development_complete", reference="v1.2",
                             source_repo_url="https://git.example.com/other")
-        self.assertEqual(data["application_repo"], "https://git.example.com/sap")
+        self.assertEqual(data["application_repos"], ["https://git.example.com/sap"])
 
     def test_only_approved_proposals_move_on(self):
         pk = self.in_review()
@@ -660,13 +661,21 @@ class DeliveryStageTests(WorkflowTestCase):
 
     def test_application_addresses_are_checked(self):
         url = f"/api/applications/{self.app.pk}"
-        bad = self.as_(self.admin).patch(url, {"source_repo_url": "sap-invoicing"}, format="json")
-        self.assertEqual(bad.status_code, 400)
-        bad = self.as_(self.admin).patch(url, {"deployment_url": "invoicing"}, format="json")
-        self.assertEqual(bad.status_code, 400)
-        good = self.as_(self.admin).patch(
-            url, {"source_repo_url": "https://github.com/company/sap", "deployment_url": "https://sap.example.com"},
-            format="json",
+
+        def patch(**data):
+            return self.as_(self.admin).patch(url, data, format="json")
+
+        self.assertEqual(patch(repositories=[{"url": "sap-invoicing"}]).status_code, 400)
+        self.assertEqual(patch(repositories=[{"url": ""}]).status_code, 400)
+        self.assertEqual(patch(repositories=[{"id": 999999, "url": "https://git.example.com/a"}]).status_code, 400)
+        self.assertEqual(patch(deployments=[{"environment": "test", "url": "invoicing"}]).status_code, 400)
+        good = patch(
+            repositories=[{"url": "https://github.com/company/sap"}, {"url": "https://github.com/company/sap-ui"}],
+            deployments=[
+                {"environment": "development", "url": "https://dev.sap.example.com"},
+                {"environment": "test", "url": "https://qa.sap.example.com"},
+                {"environment": "test", "url": "https://uat.sap.example.com"},
+            ],
         )
         self.assertEqual(good.status_code, 200, good.data)
 

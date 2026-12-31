@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, fieldError } from "../api";
 import { useMe } from "../auth";
 import { KIND, money } from "../labels";
-import type { Application } from "../types";
+import type { Application, Deployment, Environment, Repository } from "../types";
 import { Empty, ErrorNote, Field, Loading, Options } from "../ui";
 import { ProposalList } from "./ProposalList";
 
@@ -145,10 +145,12 @@ export function ApplicationPage() {
           <section>
             {a.description && <p className="prose about">{a.description}</p>}
             <dl className="addresses">
-              {address("Source repository", a.source_repo_url)}
-              {a.local_repo_path && address("Local clone", a.local_repo_path)}
-              {address("Test deployment URL", a.test_deployment_url)}
-              {address("Production deployment URL", a.deployment_url)}
+              {address("Repositories", a.repositories.flatMap((r) => [r.url, r.local_path && `Local clone: ${r.local_path}`]))}
+              {ENVIRONMENTS.map(([environment, label]) => (
+                <Fragment key={environment}>
+                  {address(`${label} URLs`, a.deployments.filter((d) => d.environment === environment).map((d) => d.url))}
+                </Fragment>
+              ))}
             </dl>
             <dl className="figures">
               {figure("Use cases", a.proposal_count)}
@@ -163,17 +165,28 @@ export function ApplicationPage() {
   );
 }
 
-function address(label: string, value: string) {
+const ENVIRONMENTS: [Environment, string][] = [
+  ["development", "Development"], ["test", "Test"], ["production", "Production"],
+];
+
+function address(label: string, values: string[]) {
+  const given = values.filter(Boolean);
   return (
     <div>
       <dt>{label}</dt>
-      <dd>
-        {!value ? <span className="muted">Not given yet</span>
-          : /^https?:\/\//.test(value) ? <a href={value} target="_blank" rel="noreferrer noopener">{value}</a> : value}
-      </dd>
+      {given.length === 0 && <dd className="muted">Not given yet</dd>}
+      {given.map((value) => (
+        <dd key={value}>
+          {/^https?:\/\//.test(value) ? <a href={value} target="_blank" rel="noreferrer noopener">{value}</a> : value}
+        </dd>
+      ))}
     </div>
   );
 }
+
+/** A row being edited. New rows have no id; key keeps React's inputs with their row. */
+type Row<T> = Omit<T, "id"> & { id?: number; key: number };
+let lastKey = 0;
 
 function ApplicationForm({ application, onSaved, onCancel }: {
   application?: Application; onSaved: (saved: Application) => void; onCancel: () => void;
@@ -182,15 +195,31 @@ function ApplicationForm({ application, onSaved, onCancel }: {
   const [name, setName] = useState(application?.name ?? "");
   const [kind, setKind] = useState<string>(application?.kind ?? "application");
   const [description, setDescription] = useState(application?.description ?? "");
-  const [repo, setRepo] = useState(application?.source_repo_url ?? "");
-  const [clone, setClone] = useState(application?.local_repo_path ?? "");
   const me = useMe();
-  const [testUrl, setTestUrl] = useState(application?.test_deployment_url ?? "");
-  const [url, setUrl] = useState(application?.deployment_url ?? "");
+  const [repos, setRepos] = useState<Row<Repository>[]>(() =>
+    application?.repositories.length
+      ? application.repositories.map((r) => ({ ...r, key: ++lastKey }))
+      : [{ url: "", local_path: "", key: ++lastKey }]);
+  const [deployments, setDeployments] = useState<Row<Deployment>[]>(() =>
+    application?.deployments.length
+      ? application.deployments.map((d) => ({ ...d, key: ++lastKey }))
+      : (["test", "production"] as const).map((environment) => ({ environment, url: "", key: ++lastKey })));
+  const changeRepo = (key: number, change: Partial<Repository>) =>
+    setRepos(repos.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const changeDeployment = (key: number, change: Partial<Deployment>) =>
+    setDeployments(deployments.map((d) => (d.key === key ? { ...d, ...change } : d)));
   const save = useMutation({
     mutationFn: () => {
-      const body = { name, kind, description, source_repo_url: repo.trim(), test_deployment_url: testUrl.trim(),
-        deployment_url: url.trim(), ...(me.is_manager && { local_repo_path: clone.trim() }) };
+      // Blank rows are left out, which removes an entry whose boxes were cleared.
+      const body = {
+        name, kind, description,
+        repositories: repos.filter((r) => r.url.trim() || r.local_path.trim()).map((r) => ({
+          id: r.id, url: r.url.trim(), ...(me.is_manager && { local_path: r.local_path.trim() }),
+        })),
+        deployments: deployments.filter((d) => d.url.trim()).map((d) => ({
+          id: d.id, environment: d.environment, url: d.url.trim(),
+        })),
+      };
       return application
         ? api<Application>(`applications/${application.id}`, "PATCH", body)
         : api<Application>("applications", "POST", body);
@@ -219,29 +248,57 @@ function ApplicationForm({ application, onSaved, onCancel }: {
         Compliance tools use these. After approval, they check the code uses only the approved model, and then
         check and monitor the deployments. Add them now if you know them; they can be given later.
       </p>
-      <Field label="Source repository" hint="For example https://github.com/company/app or git@github.com:company/app.git"
-        error={fieldError(save.error, "source_repo_url")}>
-        <input maxLength={500} value={repo} onChange={(e) => setRepo(e.target.value)} />
-      </Field>
-      {me.is_manager && (
-        <Field label="Local clone" hint="A folder on the server holding a clone, used when the address above is missing or can't be reached."
-          error={fieldError(save.error, "local_repo_path")}>
-          <input maxLength={500} value={clone} onChange={(e) => setClone(e.target.value)} />
-        </Field>
-      )}
-      {!me.is_manager && (
-        <p className="hint">If the repository can't be reached, a manager can give a local clone folder instead.</p>
-      )}
-      <div className="columns">
-        <Field label="Test deployment URL" hint="For example https://app-test.company.com"
-          error={fieldError(save.error, "test_deployment_url")}>
-          <input type="url" maxLength={500} value={testUrl} onChange={(e) => setTestUrl(e.target.value)} />
-        </Field>
-        <Field label="Production deployment URL" hint="Where people use it, for example https://app.company.com"
-          error={fieldError(save.error, "deployment_url")}>
-          <input type="url" maxLength={500} value={url} onChange={(e) => setUrl(e.target.value)} />
-        </Field>
-      </div>
+      <fieldset>
+        <legend>Repositories</legend>
+        <p className="hint">
+          Every repository that holds this application's code, for example https://github.com/company/app or
+          git@github.com:company/app.git.
+          {me.is_manager
+            ? " A local clone is a folder on the server, used when the address is missing or can't be reached."
+            : " If a repository can't be reached, a manager can give a local clone folder instead."}
+        </p>
+        {repos.map((r, i) => (
+          <div className="address-row" key={r.key}>
+            <input aria-label={`Repository ${i + 1} address`} placeholder="Repository address" maxLength={500}
+              value={r.url} onChange={(e) => changeRepo(r.key, { url: e.target.value })} />
+            {me.is_manager
+              ? <input aria-label={`Repository ${i + 1} local clone`} placeholder="Local clone (optional)" maxLength={500}
+                  value={r.local_path} onChange={(e) => changeRepo(r.key, { local_path: e.target.value })} />
+              : r.local_path && <span className="muted">Local clone: {r.local_path}</span>}
+            <button type="button" className="link" onClick={() => setRepos(repos.filter((x) => x.key !== r.key))}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {fieldError(save.error, "repositories") && <p className="error">{fieldError(save.error, "repositories")}</p>}
+        <button type="button" className="link"
+          onClick={() => setRepos([...repos, { url: "", local_path: "", key: ++lastKey }])}>
+          Add repository
+        </button>
+      </fieldset>
+      <fieldset>
+        <legend>Deployments</legend>
+        <p className="hint">Where the application runs, for example https://app-test.company.com.</p>
+        {deployments.map((d, i) => (
+          <div className="address-row deployment" key={d.key}>
+            <select aria-label={`Deployment ${i + 1} environment`} value={d.environment}
+              onChange={(e) => changeDeployment(d.key, { environment: e.target.value as Environment })}>
+              {ENVIRONMENTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <input type="url" aria-label={`Deployment ${i + 1} URL`} placeholder="https://" maxLength={500}
+              value={d.url} onChange={(e) => changeDeployment(d.key, { url: e.target.value })} />
+            <button type="button" className="link"
+              onClick={() => setDeployments(deployments.filter((x) => x.key !== d.key))}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {fieldError(save.error, "deployments") && <p className="error">{fieldError(save.error, "deployments")}</p>}
+        <button type="button" className="link"
+          onClick={() => setDeployments([...deployments, { environment: "test", url: "", key: ++lastKey }])}>
+          Add URL
+        </button>
+      </fieldset>
       <div className="buttons">
         <button className="primary" disabled={save.isPending}>{application ? "Save" : "Add application"}</button>
         <button type="button" onClick={onCancel}>Cancel</button>

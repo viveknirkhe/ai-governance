@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 
 from django.conf import settings
@@ -39,12 +40,6 @@ class Application(models.Model):
     description = models.TextField(blank=True, max_length=2000)
     is_verified = models.BooleanField(default=False)  # a manager has checked the entry
     is_active = models.BooleanField(default=True)
-    # Compliance tools read these: the code is checked for the approved model, the deployment is monitored.
-    source_repo_url = models.CharField(max_length=500, blank=True)
-    # A clone on the server, used when the address is not given or can't be reached.
-    local_repo_path = models.CharField(max_length=500, blank=True)
-    test_deployment_url = models.URLField(max_length=500, blank=True)
-    deployment_url = models.URLField(max_length=500, blank=True)  # production
     created_by = models.ForeignKey(USER, null=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:
@@ -55,6 +50,46 @@ class Application(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class Repository(models.Model):
+    """Where some of an application's code is kept. Compliance tools and the AI register read it."""
+
+    application = models.ForeignKey(Application, on_delete=models.CASCADE, related_name="repositories")
+    url = models.CharField(max_length=500, blank=True)
+    # A clone on the server, used when the address is not given or can't be reached.
+    local_path = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return self.url or self.local_path
+
+    @property
+    def name(self):
+        """The last part of the address or folder, which is usually what people call it."""
+        parts = re.split(r"[/\\:]", str(self).rstrip("/\\"))
+        return parts[-1].removesuffix(".git") or str(self)
+
+
+class Deployment(models.Model):
+    """An address where an application runs. Compliance tools check and monitor these."""
+
+    class Environment(models.TextChoices):
+        DEVELOPMENT = "development", "Development"
+        TEST = "test", "Test"
+        PRODUCTION = "production", "Production"
+
+    application = models.ForeignKey(Application, on_delete=models.CASCADE, related_name="deployments")
+    environment = models.CharField(max_length=12, choices=Environment.choices)
+    url = models.URLField(max_length=500)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.get_environment_display()}: {self.url}"
 
 
 class AIVendor(models.Model):

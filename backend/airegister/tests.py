@@ -4,7 +4,10 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import Organization
@@ -77,8 +80,9 @@ class RegisterTests(TestCase):
         self.manager = make_member(self.org, "m@acme.example", "Manager", is_manager=True)
         self.member = make_member(self.org, "u@acme.example", "User")
         self.app = Application.objects.create(
-            organization=self.org, name="Invoices", is_verified=True, local_repo_path=str(self.folder)
+            organization=self.org, name="Invoices", is_verified=True
         )
+        self.repository = self.app.repositories.create(local_path=str(self.folder))
         self.proposal = Proposal.objects.create(
             organization=self.org, application=self.app, proposer=self.member, title="Summaries",
             status=Proposal.Status.APPROVED,
@@ -178,6 +182,25 @@ class RegisterTests(TestCase):
         scan = RepoScan.objects.get()
         self.assertEqual((scan.status, scan.started_at), ("waiting", None))
 
+    def test_each_repository_is_scanned_and_removing_one_retires_its_findings(self):
+        self.first_scan()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        make_repo(folder.name, {"other.py": "x = 1\n"})
+        url = f"/api/applications/{self.app.pk}"
+        repositories = [{"id": self.repository.pk, "local_path": str(self.folder)}, {"local_path": folder.name}]
+        response = self.as_(self.manager).patch(url, {"repositories": repositories}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.scan(found(use("Speech")), self.matches(), request=False)  # only the new one is due
+        rows = self.as_(self.manager).get("/api/register").data[0]["repositories"]
+        self.assertEqual([[u["name"] for u in r["uses"]] for r in rows], [["Summaries", "Chatbot"], ["Speech"]])
+
+        keep = [{"id": response.data["repositories"][1]["id"], "local_path": folder.name}]
+        self.as_(self.manager).patch(url, {"repositories": keep}, format="json")
+        self.assertEqual([u.name for u in AIUse.objects.filter(removed_at__isnull=True)], ["Speech"])
+        self.assertEqual(AIUse.objects.count(), 3)  # kept on record
+        self.assertEqual(RepoScan.objects.count(), 1)
+
     def test_only_verified_applications_are_scanned(self):
         Application.objects.update(is_verified=False)
         self.assertEqual(services.run_due(FakeClient()), 0)
@@ -186,7 +209,7 @@ class RegisterTests(TestCase):
     def test_the_register_is_for_oversight_and_stays_in_its_organization(self):
         self.first_scan()
         self.assertEqual(self.as_(self.member).get("/api/register").status_code, 403)
-        self.assertEqual(len(self.as_(self.manager).get("/api/register").data[0]["uses"]), 2)
+        self.assertEqual(len(self.as_(self.manager).get("/api/register").data[0]["repositories"][0]["uses"]), 2)
         other = Organization.objects.create(name="Globex")
         stranger = make_member(other, "s@globex.example", "S", is_manager=True, is_admin=True, is_cio=True)
         self.assertEqual(self.as_(stranger, other).get("/api/register").data, [])
@@ -194,11 +217,11 @@ class RegisterTests(TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_only_a_manager_sets_a_clone_folder_and_only_inside_the_organizations_own(self):
-        body = {"name": "New", "local_repo_path": str(self.folder)}
+        body = {"name": "New", "repositories": [{"local_path": str(self.folder)}]}
         self.assertEqual(self.as_(self.member).post("/api/applications", body, format="json").status_code, 400)
         with override_settings(ALLOW_ANY_REPO_PATH=False, REPO_CLONE_ROOT=str(self.folder)):
             def add(name, path):
-                data = {"name": name, "local_repo_path": str(path)}
+                data = {"name": name, "repositories": [{"local_path": str(path)}]}
                 return self.as_(self.manager).post("/api/applications", data, format="json").status_code
 
             self.assertEqual(add("Outside", self.folder.parent), 400)
@@ -207,7 +230,36 @@ class RegisterTests(TestCase):
             self.assertEqual(add("Own", self.folder / str(self.org.pk) / "app"), 201)
             # A path saved earlier is checked again when it is used.
             self.scan(request=False)
-            self.assertIn("must be inside", RepoScan.objects.get(application=self.app).error)
+            self.assertIn("must be inside", RepoScan.objects.get(repository=self.repository).error)
+
+
+class RepositoryMigrationTests(TransactionTestCase):
+    def test_single_addresses_and_findings_carry_over(self):
+        def migrate(targets):
+            MigrationExecutor(connection).migrate(targets)
+            return MigrationExecutor(connection).loader.project_state(targets).apps
+
+        latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+        try:
+            old = migrate([("airegister", "0001_initial"), ("proposals", "0010_application_local_repo_path")])
+            organization = Organization.objects.create(name="Older")
+            app = old.get_model("proposals", "Application").objects.create(
+                organization_id=organization.pk, name="App", source_repo_url="https://git.example.com/a",
+                deployment_url="https://a.example.com",
+            )
+            old.get_model("airegister", "RepoScan").objects.create(organization_id=organization.pk, application=app)
+            old.get_model("airegister", "AIUse").objects.create(
+                organization_id=organization.pk, application=app, name="Kept", purpose="p",
+                last_seen=timezone.now(),
+            )
+            migrate([("airegister", "0002_repository")])
+            repository = Application.objects.get().repositories.get()
+            self.assertEqual(repository.url, "https://git.example.com/a")
+            self.assertEqual(repository.scan.application_id, app.pk)
+            self.assertEqual(AIUse.objects.get().repository_id, repository.pk)
+            self.assertEqual(repository.application.deployments.get().environment, "production")
+        finally:
+            migrate(latest)
 
 
 class CoverageTests(TestCase):

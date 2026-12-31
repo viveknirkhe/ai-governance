@@ -5,10 +5,11 @@ from rest_framework import serializers
 from accounts.fields import OrganizationRelatedField, UniqueNameInOrganization, organization_of
 from accounts.models import Department, User
 from airegister.repo import local_path_problem
+from airegister.services import repositories_changed, repositories_removed
 
 from .models import (
-    AIModel, AIVendor, Application, Benefit, Category, Comment, DataSource, Decision, Milestone, Proposal, Review,
-    TeamMember,
+    AIModel, AIVendor, Application, Benefit, Category, Comment, DataSource, Decision, Deployment, Milestone,
+    Proposal, Repository, Review, TeamMember,
 )
 from .rules import NEXT_STAGE, abilities, comment_abilities, model_problem, outstanding_reviewers, role_of, suitable_models
 
@@ -38,11 +39,27 @@ def deployment_url_field():
     return serializers.URLField(max_length=500, allow_blank=True, required=False)
 
 
+MAX_ADDRESSES = 30
+
+
+class RepositorySerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False)
+    url = repo_url_field()
+    local_path = serializers.CharField(max_length=500, allow_blank=True, required=False)
+
+
+class DeploymentSerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False)
+    environment = serializers.ChoiceField(choices=Deployment.Environment.choices)
+    url = serializers.URLField(max_length=500)
+
+
 class ApplicationSerializer(UniqueNameInOrganization, serializers.ModelSerializer):
+    """Repositories and deployments are given as whole lists: an entry left out is removed."""
+
     created_by_name = serializers.CharField(source="created_by.full_name", default=None, read_only=True)
-    source_repo_url = repo_url_field()
-    test_deployment_url = deployment_url_field()
-    deployment_url = deployment_url_field()
+    repositories = RepositorySerializer(many=True, required=False)
+    deployments = DeploymentSerializer(many=True, required=False)
     proposal_count = serializers.SerializerMethodField()
     in_progress_count = serializers.SerializerMethodField()
     approved_count = serializers.SerializerMethodField()
@@ -51,20 +68,91 @@ class ApplicationSerializer(UniqueNameInOrganization, serializers.ModelSerialize
     class Meta:
         model = Application
         fields = [
-            "id", "name", "kind", "description", "source_repo_url", "local_repo_path", "test_deployment_url", "deployment_url", "is_verified", "is_active",
+            "id", "name", "kind", "description", "repositories", "deployments", "is_verified", "is_active",
             "created_by_name",
             "proposal_count", "in_progress_count", "approved_count", "approved_cost",
         ]
 
-    def validate_local_repo_path(self, value):
-        if value and value != getattr(self.instance, "local_repo_path", ""):
-            membership = self.context["request"].user.membership
-            if not membership.is_manager:
-                raise serializers.ValidationError("Only a manager can set a local clone.")
-            problem = local_path_problem(value, membership.organization_id)
-            if problem:
-                raise serializers.ValidationError(problem)
-        return value
+    def _existing(self, items, related):
+        """The application's rows by id, after checking that the request names only those."""
+        if len(items) > MAX_ADDRESSES:
+            raise serializers.ValidationError(f"Give at most {MAX_ADDRESSES}.")
+        rows = {r.pk: r for r in getattr(self.instance, related).all()} if self.instance else {}
+        ids = [i["id"] for i in items if "id" in i]
+        if len(ids) != len(set(ids)) or not set(ids) <= set(rows):
+            raise serializers.ValidationError("The list has changed. Reload and try again.")
+        return rows
+
+    def validate_repositories(self, items):
+        rows = self._existing(items, "repositories")
+        membership = self.context["request"].user.membership
+        seen = set()
+        for item in items:
+            old = rows.get(item.get("id"))
+            url = item["url"] = item.get("url", old.url if old else "").strip()
+            path = item["local_path"] = item.get("local_path", old.local_path if old else "").strip()
+            if not url and not path:
+                raise serializers.ValidationError("Give each repository an address or a local clone.")
+            if (url, path) in seen:
+                raise serializers.ValidationError(f"{url or path} is listed twice.")
+            seen.add((url, path))
+            if path and path != (old.local_path if old else ""):
+                if not membership.is_manager:
+                    raise serializers.ValidationError("Only a manager can set a local clone.")
+                problem = local_path_problem(path, membership.organization_id)
+                if problem:
+                    raise serializers.ValidationError(problem)
+        return items
+
+    def validate_deployments(self, items):
+        self._existing(items, "deployments")
+        seen = {(i["environment"], i["url"]) for i in items}
+        if len(seen) != len(items):
+            raise serializers.ValidationError("An address is listed twice.")
+        return items
+
+    def _save_list(self, application, related, model, items, fields):
+        """Make the application's rows match the list. Returns (ids removed, rows whose values changed)."""
+        rows = {r.pk: r for r in model.objects.filter(application=application)}
+        changed = []
+        for item in items:
+            row = rows.pop(item.get("id"), None)
+            if row is None:
+                model.objects.create(application=application, **{f: item[f] for f in fields})
+            elif any(getattr(row, f) != item[f] for f in fields):
+                for field in fields:
+                    setattr(row, field, item[field])
+                row.save()
+                changed.append(row.pk)
+        return list(rows), changed
+
+    def _save_addresses(self, application, repositories, deployments):
+        if repositories is not None:
+            removed, changed = self._save_list(
+                application, "repositories", Repository, repositories, ["url", "local_path"]
+            )
+            repositories_removed(removed)
+            Repository.objects.filter(pk__in=removed).delete()
+            repositories_changed(changed)
+        if deployments is not None:
+            removed, _ = self._save_list(
+                application, "deployments", Deployment, deployments, ["environment", "url"]
+            )
+            Deployment.objects.filter(pk__in=removed).delete()
+
+    def create(self, validated_data):
+        repositories = validated_data.pop("repositories", None)
+        deployments = validated_data.pop("deployments", None)
+        application = super().create(validated_data)
+        self._save_addresses(application, repositories, deployments)
+        return application
+
+    def update(self, instance, validated_data):
+        repositories = validated_data.pop("repositories", None)
+        deployments = validated_data.pop("deployments", None)
+        application = super().update(instance, validated_data)
+        self._save_addresses(application, repositories, deployments)
+        return application
 
     def _total(self, application, name):
         return getattr(application, name, None) or 0  # none for an application just added
@@ -236,13 +324,9 @@ class ProposalSerializer(serializers.ModelSerializer):
     comments = serializers.SerializerMethodField()
     milestones = MilestoneSerializer(many=True, read_only=True)
     next_stage = serializers.SerializerMethodField()
-    application_repo = serializers.CharField(source="application.source_repo_url", default=None, read_only=True)
-    application_test_url = serializers.CharField(
-        source="application.test_deployment_url", default=None, read_only=True
-    )
-    application_deployment_url = serializers.CharField(
-        source="application.deployment_url", default=None, read_only=True
-    )
+    application_repos = serializers.SerializerMethodField()
+    application_test_urls = serializers.SerializerMethodField()
+    application_deployment_urls = serializers.SerializerMethodField()
     model_problem = serializers.SerializerMethodField()
     suitable_models = serializers.SerializerMethodField()
     my_role = serializers.SerializerMethodField()
@@ -253,7 +337,7 @@ class ProposalSerializer(serializers.ModelSerializer):
         model = Proposal
         fields = [
             "id", "reference", "title", "application", "application_name", "application_verified",
-            "application_repo", "application_test_url", "application_deployment_url",
+            "application_repos", "application_test_urls", "application_deployment_urls",
             "department", "department_name", "category", "category_name", "audience", "use_case",
             "ai_approach", "benefits", "implementation_weeks", "upfront_cost", "ai_cost", "ai_cost_period",
             "annual_ai_cost", "first_year_cost", "annual_benefit", "payback_months", "risk_level",
@@ -355,6 +439,20 @@ class ProposalSerializer(serializers.ModelSerializer):
 
     def get_can(self, proposal):
         return abilities(proposal, self.context["request"].user)
+
+    def get_application_repos(self, proposal) -> list:
+        application = proposal.application
+        return [str(r) for r in application.repositories.all()] if application else []
+
+    def _urls(self, proposal, environment):
+        application = proposal.application
+        return [d.url for d in application.deployments.all() if d.environment == environment] if application else []
+
+    def get_application_test_urls(self, proposal) -> list:
+        return self._urls(proposal, "test")
+
+    def get_application_deployment_urls(self, proposal) -> list:
+        return self._urls(proposal, "production")
 
     def get_next_stage(self, proposal):
         return NEXT_STAGE.get(proposal.status)

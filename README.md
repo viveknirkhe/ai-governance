@@ -64,8 +64,8 @@ Rules worth knowing:
 - A manager may confirm the team on their own proposal.
 - A comment from the proposer is emailed to the Responsible, Accountable and Consulted people. Other comments are emailed to the proposer, and replies to everyone in that thread.
 - A comment (not a reply) can be about one section of the proposal, and stays open until it is answered. The proposer and Responsible members can resolve it, or reject it with a reason. Whoever wrote it can resolve it too, and can reopen it if they disagree with how it was handled. Each of these is added to the comment's thread, emailed to the people in it, and recorded in the history. Once a proposal is decided or withdrawn, its comments stay as they were left.
-- After approval, the proposer or a Responsible member reports each stage in order: development complete, test deployment complete, then production deployment complete. Each is emailed to the team and recorded in the history, and compliance tools review the use case at each one. Development complete needs the commit, branch, tag or pull request to check. It also needs the application's source repository. Test deployment needs its test deployment URL, and production deployment its production deployment URL. If the application doesn't have them yet, they are asked for there and saved on the application. Approved counts on the applications include these later stages.
-- Each application keeps its source repository and its test and production deployment URLs, which compliance tools use. Anyone can give them when adding an application. After that, only managers can change them, except that a missing one can be filled in while reporting a stage.
+- After approval, the proposer or a Responsible member reports each stage in order: development complete, test deployment complete, then production deployment complete. Each is emailed to the team and recorded in the history, and compliance tools review the use case at each one. Development complete needs the commit, branch, tag or pull request to check. It also needs at least one repository on the application. Test deployment needs at least one test URL, and production deployment at least one production URL. If the application has none yet, one is asked for there and saved on the application. Approved counts on the applications include these later stages.
+- Each application keeps its repositories and its development, test and production URLs, as many of each as it has, which compliance tools use. Anyone can give them when adding an application. After that, only managers can change them, except that a missing one can be filled in while reporting a stage.
 - Open comments are shown in the section they are about, on the proposal and while editing it. The proposer and Responsible members see "Answer open comments" in My actions, and the Accountable person sees how many are still open when deciding. Open comments don't block a decision.
 
 - Each proposal lists its data sources (SharePoint sites and folders, databases and outside URLs), or confirms it uses none. When approving, the Accountable person approves or excludes each data source and gives a reason for each exclusion. The approved sources are stored with the proposal, ready for the controls that will enforce them.
@@ -78,16 +78,17 @@ These rules are in `backend/proposals/rules.py`.
 
 ## AI register
 
-The register lists, for each application, every use of AI found in its code: what it is for, the vendor and model, the prompt where it is easy to find, and where it is. Each use is marked approved (an approved use case covers its purpose, with whether the model is the one approved) or **Shadow AI**.
+The register lists, for each application, every use of AI found in the code of each of its repositories: what it is for, the vendor and model, the prompt where it is easy to find, and where it is. Each use is marked approved (an approved use case covers its purpose, with whether the model is the one approved) or **Shadow AI**.
 
 - To miss nothing, every committed file that mentions AI is listed by a plain search first. The agent works through them in batches and must put each in a finding or set it aside with a reason; otherwise the scan is marked incomplete. AI that leaves no such words in the code can still be missed (`AI_MARKERS` in `backend/airegister/repo.py`).
 
-- A background agent does this: `python manage.py scan_repos --watch`. It scans each application daily (`AI_SCAN_INTERVAL_HOURS`), and on **Scan now**. Unchanged code is not scanned again, but new approvals are compared.
-- It reads the repository address, or the local clone if the address is missing or can't be reached. Only active applications a manager has verified are scanned.
+- A background agent does this: `python manage.py scan_repos --watch`. It scans every repository of every application daily (`AI_SCAN_INTERVAL_HOURS`), and on **Scan now**, which queues all of an application's repositories. Unchanged code is not scanned again, but new approvals are compared.
+- For each repository it reads the address, or the local clone if the address is missing or can't be reached. Only active applications a manager has verified are scanned.
 - **Code is sent to your Azure OpenAI resource.** Set `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT`, then sign in with `az login` (in Azure, use a managed identity). The identity needs the **Cognitive Services OpenAI User** role on the resource. A key in `AZURE_OPENAI_API_KEY` works too, and is the simple option under Docker, where the container can't use your `az login`. The deployment must support the Responses API, function tools and structured outputs. Requests are made with `store=False`; Azure's own abuse monitoring terms still apply. Files that usually hold secrets are never read, and strings that look like keys or passwords are masked, but no masking is certain.
 - Local clones: managers set the folder. Outside testing it must be under `REPO_CLONE_ROOT/<organization id>/`.
 - Private remote repositories need git credentials on the server. All organizations would share them, so this is off unless `DEBUG` or `SCAN_USE_GIT_CREDENTIALS` is on.
 - Findings and matches are an AI's judgement. Check them before acting; a scan can miss uses.
+- Each repository is read and listed on its own, so one purpose implemented in two repositories appears twice. Removing a repository from an application takes its entries off the register.
 - The register is visible to managers, administrators and the CIO.
 
 ## For compliance tools
@@ -99,7 +100,9 @@ What the tools need:
 | Table | Columns | Meaning |
 | --- | --- | --- |
 | `accounts_organization` | `id`, `name`, `is_active` | The customers. Skip suspended ones. |
-| `proposals_application` | `id`, `organization_id`, `name`, `source_repo_url`, `test_deployment_url`, `deployment_url`, `is_active` | Where each application's code is kept, and where it runs in test and production. `deployment_url` is production. |
+| `proposals_application` | `id`, `organization_id`, `name`, `is_active` | The applications, systems and services. |
+| `proposals_repository` | `application_id`, `url`, `local_path` | Where each application's code is kept. An application can have several. |
+| `proposals_deployment` | `application_id`, `environment`, `url` | Where each application runs. `environment` is `development`, `test` or `production`, and there can be several of each. |
 | `proposals_proposal` | `id`, `organization_id`, `title`, `application_id`, `status`, `ai_model_id`, `any_ai_model`, `hate_sensitivity`, `sexual_sensitivity`, `self_harm_sensitivity`, `violence_sensitivity`, `uses_personal_data`, `uses_pii`, `uses_financial_data`, `uses_phi`, `decided_at` | Each AI use case. Its reference is `AI-` and its `id` padded to four digits, for example AI-0012. |
 | `proposals_aimodel`, `proposals_aivendor` | `id`, `name`, `vendor_id`, the four `*_sensitivity` levels, `is_active`, and `proposals_aivendor.organization_id` | The approved models, and the content levels each has passed. |
 | `proposals_datasource` | `proposal_id`, `kind`, `name`, `location`, `data_sensitivity`, `approved` | The data each use case may read. Only rows with `approved = 1` are allowed. |
@@ -107,15 +110,14 @@ What the tools need:
 
 A use case may be built only if its `status` is `approved`, `development_complete`, `test_deployed` or `production_deployed`. `status` tells the tools what to check:
 
-- `development_complete`: check the code in `source_repo_url` at the milestone's `reference`. It should use the approved model and nothing else. When `any_ai_model` is 1, any active model of the same organization is allowed if its four levels are at least the proposal's (off < low < medium < high). A model with an empty level hasn't been tested and is never allowed.
-- `test_deployed`: check the deployment at `test_deployment_url`.
-- `production_deployed`: monitor the use at `deployment_url`, including data security and prompts.
+- `development_complete`: check the code in the application's repositories at the milestone's `reference`. It should use the approved model and nothing else. When `any_ai_model` is 1, any active model of the same organization is allowed if its four levels are at least the proposal's (off < low < medium < high). A model with an empty level hasn't been tested and is never allowed.
+- `test_deployed`: check the deployments whose `environment` is `test`.
+- `production_deployed`: monitor the use at the `production` deployments, including data security and prompts.
 
 ```sql
-SELECT p.organization_id, p.id, p.status, a.source_repo_url, a.test_deployment_url, a.deployment_url,
+SELECT p.organization_id, p.id, p.status, p.application_id,
        v.name AS vendor, m.name AS model, p.any_ai_model, ms.reference AS code
 FROM proposals_proposal p
-JOIN proposals_application a ON a.id = p.application_id
 LEFT JOIN proposals_aimodel m ON m.id = p.ai_model_id
 LEFT JOIN proposals_aivendor v ON v.id = m.vendor_id
 LEFT JOIN proposals_milestone ms ON ms.proposal_id = p.id AND ms.stage = 'development_complete'
@@ -123,7 +125,11 @@ JOIN accounts_organization o ON o.id = p.organization_id
 WHERE o.is_active = 1 AND p.status IN ('approved', 'development_complete', 'test_deployed', 'production_deployed');
 ```
 
+Then read each application's `proposals_repository` and `proposals_deployment` rows by `application_id`. Joining them into the query above would repeat every use case once for each combination.
+
 These tables and columns can change in a later version. Changes will be listed here.
+
+- `source_repo_url`, `test_deployment_url` and `deployment_url` moved off `proposals_application` into `proposals_repository` and `proposals_deployment`.
 
 ## Run on your computer
 

@@ -1,6 +1,7 @@
 import re
 
 import django_filters
+from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django_filters.rest_framework import DjangoFilterBackend
@@ -13,6 +14,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import CioOrReadOnly, IsMember
 from accounts.views import AuditedLookupViewSet
+from audit.services import diff, record
 from audit.views import AuditEventSerializer
 
 from . import services
@@ -62,10 +64,10 @@ class AIModelViewSet(AuditedLookupViewSet):
 class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
     """Applications, each with totals for the use cases the signed-in person can see."""
 
-    queryset = Application.objects.select_related("created_by")
+    queryset = Application.objects.select_related("created_by").prefetch_related("repositories", "deployments")
     serializer_class = ApplicationSerializer
     label = "application"
-    audited_fields = ["name", "kind", "description", "source_repo_url", "local_repo_path", "test_deployment_url", "deployment_url", "is_verified", "is_active"]
+    audited_fields = ["name", "kind", "description", "repositories", "deployments", "is_verified", "is_active"]
 
     def get_permissions(self):
         # Anyone can add a missing application; only managers can change one.
@@ -89,12 +91,37 @@ class ApplicationViewSet(mixins.RetrieveModelMixin, AuditedLookupViewSet):
         )
 
     def perform_create(self, serializer):
-        serializer.validated_data.update(
-            created_by=self.request.user,
-            is_verified=self.request.user.membership.is_manager,
-            is_active=True,
-        )
-        super().perform_create(serializer)
+        with transaction.atomic():
+            application = serializer.save(
+                organization=self.request.user.membership.organization,
+                created_by=self.request.user,
+                is_verified=self.request.user.membership.is_manager,
+                is_active=True,
+            )
+            record(
+                self.request, "application.added", f"Added application {application}", target=application,
+                changes=diff({}, self._values(application.pk), self.audited_fields),
+            )
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        before = self._values(serializer.instance.pk)
+        application = serializer.save()
+        changes = diff(before, self._values(application.pk), self.audited_fields)
+        if changes:
+            record(
+                self.request, "application.changed", f"Changed application {application}",
+                target=application, changes=changes,
+            )
+        application._prefetched_objects_cache = {}  # show the lists as saved
+
+    def _values(self, pk):
+        """For the audit log, with the lists written out."""
+        application = Application.objects.get(pk=pk)
+        values = {field: getattr(application, field) for field in self.audited_fields}
+        values["repositories"] = [" | ".join(filter(None, [r.url, r.local_path])) for r in application.repositories.all()]
+        values["deployments"] = [str(d) for d in application.deployments.all()]
+        return values
 
 
 class ProposalFilter(django_filters.FilterSet):
@@ -155,7 +182,7 @@ class ProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         if self.action == "list":
             return with_open_comments(queryset)
         return queryset.prefetch_related(
-            "benefits", "data_sources", "team__user", "reviews__user", "decisions__user", "comments__user", "milestones__user"
+            "application__repositories", "application__deployments", "benefits", "data_sources", "team__user", "reviews__user", "decisions__user", "comments__user", "milestones__user"
         )
 
     def get_serializer_class(self):

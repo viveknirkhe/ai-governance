@@ -404,23 +404,27 @@ def advance(request, pk, stage, reference="", note="", source_repo_url="", test_
         raise ValidationError({"reference": ["Say which commit, branch, tag or pull request holds the code."]})
 
     application = proposal.application
-    given = {
-        "source_repo_url": source_repo_url.strip(),
-        "test_deployment_url": test_deployment_url.strip(),
-        "deployment_url": deployment_url.strip(),
-    }
     added = {}
     if application:
         application = type(application).objects.select_for_update().get(pk=application.pk)
-        added = {field: value for field, value in given.items() if value and not getattr(application, field)}
-        for field, value in added.items():
-            setattr(application, field, value)
+        if source_repo_url.strip() and not application.repositories.exists():
+            application.repositories.create(url=source_repo_url.strip())
+            added["repositories"] = source_repo_url.strip()
+        for environment, url in [("test", test_deployment_url.strip()), ("production", deployment_url.strip())]:
+            if url and not application.deployments.filter(environment=environment).exists():
+                application.deployments.create(environment=environment, url=url)
+                added[f"{environment}_url"] = url
     if stage in STAGE_NEEDS:
         field, message = STAGE_NEEDS[stage]
-        if not (application and getattr(application, field)):
+        has = application and (
+            application.repositories.exists() if field == "source_repo_url"
+            else application.deployments.filter(
+                environment="test" if field == "test_deployment_url" else "production"
+            ).exists()
+        )
+        if not has:
             raise ValidationError({field: [message]})
     if added:
-        application.save(update_fields=list(added))
         record(
             request, "application.updated", f"Added details to {application.name}", target=application,
             changes={field: {"from": "", "to": value} for field, value in added.items()},

@@ -3,10 +3,11 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { dateTime } from "../labels";
-import type { AIUse, RegisterRow } from "../types";
+import type { AIUse, RegisterRepository, RegisterRow } from "../types";
 import { Empty, ErrorNote, Loading } from "../ui";
 
-const busy = (row: RegisterRow) => !!row.scan?.requested_at || row.scan?.status === "running";
+const busy = (row: RegisterRow) => row.repositories.some((r) => r.scan?.requested_at || r.scan?.status === "running");
+const usesOf = (row: RegisterRow) => row.repositories.flatMap((r) => r.uses);
 
 /** The AI register: every application, and the AI found in its code. */
 export function Register() {
@@ -17,10 +18,10 @@ export function Register() {
   });
   const [onlyUnapproved, setOnlyUnapproved] = useState(false);
   const rows = register.data ?? [];
-  const uses = rows.flatMap((r) => r.uses);
+  const uses = rows.flatMap(usesOf);
   const unapproved = uses.filter((u) => !u.proposal).length;
-  const listed = rows.filter((r) => r.has_repository && (!onlyUnapproved || r.uses.some((u) => !u.proposal)));
-  const without = rows.filter((r) => !r.has_repository);
+  const listed = rows.filter((r) => r.repositories.length > 0 && (!onlyUnapproved || usesOf(r).some((u) => !u.proposal)));
+  const without = rows.filter((r) => r.repositories.length === 0);
 
   return (
     <>
@@ -28,7 +29,7 @@ export function Register() {
         <div>
           <h1>AI register</h1>
           <p className="muted">
-            The AI each application implements, found by an agent that reads its repository. Matches to approved use
+            The AI each application implements, found by an agent that reads its repositories. Matches to approved use
             cases are the agent's judgement, so check them.
           </p>
         </div>
@@ -44,7 +45,7 @@ export function Register() {
           <label><input type="checkbox" checked={onlyUnapproved} onChange={(e) => setOnlyUnapproved(e.target.checked)} /> Only shadow AI</label>
         </div>
       )}
-      {register.data && rows.every((r) => !r.has_repository) && (
+      {register.data && rows.every((r) => r.repositories.length === 0) && (
         <Empty title="No repositories yet">
           <p>Add a repository address or local clone to an application to have it scanned.</p>
         </Empty>
@@ -66,28 +67,50 @@ function Application({ row, onlyUnapproved }: { row: RegisterRow; onlyUnapproved
     mutationFn: () => api(`register/${row.id}/scan`, "POST"),
     onSuccess: () => client.invalidateQueries({ queryKey: ["register"] }),
   });
-  const scan = row.scan;
-  const uses = onlyUnapproved ? row.uses.filter((u) => !u.proposal) : row.uses;
-  const state = !row.is_verified ? "Not scanned until a manager verifies the application."
-    : scan?.status === "running" ? "Scanning now…"
-    : scan?.requested_at ? "Scan queued…"
-    : scan?.scanned_at ? `Code read ${dateTime(scan.scanned_at)} from the ${scan.source === "local" ? "local clone" : "repository"}, commit ${scan.commit.slice(0, 8)}.`
-    : "Not scanned yet.";
+  const count = row.repositories.length;
+  const repositories = onlyUnapproved
+    ? row.repositories.filter((r) => r.uses.some((u) => !u.proposal))
+    : row.repositories;
 
   return (
     <section>
       <div className="heading">
         <div>
           <h2><Link to={`/applications/${row.id}`}>{row.name}</Link></h2>
-          <p className="muted">{state}</p>
+          <p className="muted">
+            {row.is_verified
+              ? `${count} ${count === 1 ? "repository" : "repositories"}`
+              : "Not scanned until a manager verifies the application."}
+          </p>
         </div>
         {row.is_verified && <button disabled={busy(row) || scanNow.isPending} onClick={() => scanNow.mutate()}>Scan now</button>}
       </div>
       <ErrorNote error={scanNow.error} />
+      {repositories.map((r) => (
+        <Repository key={r.id} repository={r} verified={row.is_verified} onlyUnapproved={onlyUnapproved} />
+      ))}
+    </section>
+  );
+}
+
+function Repository({ repository, verified, onlyUnapproved }: {
+  repository: RegisterRepository; verified: boolean; onlyUnapproved: boolean;
+}) {
+  const scan = repository.scan;
+  const uses = onlyUnapproved ? repository.uses.filter((u) => !u.proposal) : repository.uses;
+  const state = scan?.status === "running" ? "Scanning now…"
+    : scan?.requested_at ? "Scan queued…"
+    : scan?.scanned_at ? `Code read ${dateTime(scan.scanned_at)} from the ${scan.source === "local" ? "local clone" : "repository"}, commit ${scan.commit.slice(0, 8)}.`
+    : "Not scanned yet.";
+
+  return (
+    <div className="repository">
+      <h3 title={repository.location}>{repository.name}</h3>
+      {verified && <p className="muted">{state}</p>}
       {scan?.status === "failed" && <p className="note bad">The last scan failed. {scan.error}</p>}
       {scan?.status === "ok" && scan.error && <p className="note">{scan.error}</p>}
-      {scan && !scan.complete && <p className="note">The agent couldn't look at everything, so there may be more.</p>}
-      {scan?.scanned_at && row.uses.length === 0 && <p>No use of AI was found.</p>}
+      {scan?.scanned_at && !scan.complete && <p className="note">The agent couldn't look at everything, so there may be more.</p>}
+      {scan?.scanned_at && repository.uses.length === 0 && <p>No use of AI was found.</p>}
       {uses.length > 0 && (
         <div className="table-wrap flat">
           <table className="top register">
@@ -97,7 +120,7 @@ function Application({ row, onlyUnapproved }: { row: RegisterRow; onlyUnapproved
         </div>
       )}
       {scan?.notes && <details><summary>Agent's notes and files set aside</summary><p className="prose">{scan.notes}</p></details>}
-    </section>
+    </div>
   );
 }
 

@@ -1,4 +1,4 @@
-"""Keeping the register up to date: which applications are due, and what a scan changes."""
+"""Keeping the register up to date: which repositories are due, and what a scan changes."""
 
 import hashlib
 import json
@@ -11,7 +11,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from audit.services import record
-from proposals.models import Application, Proposal
+from proposals.models import Proposal, Repository
 from proposals.rules import APPROVED_STAGES
 
 from . import agent
@@ -24,30 +24,53 @@ STALE = timedelta(minutes=15)  # a running scan silent for this long was interru
 
 
 def scannable():
-    """Verified, so a manager has checked the entry and the addresses in it."""
-    return Application.objects.filter(
-        Q(source_repo_url__gt="") | Q(local_repo_path__gt=""),
-        is_active=True, is_verified=True, organization__is_active=True,
+    """Repositories of verified applications, whose entries and addresses a manager has checked."""
+    return Repository.objects.filter(
+        application__is_active=True, application__is_verified=True, application__organization__is_active=True
     )
 
 
+def queue(repository):
+    """The repository's scan record, created if it has none."""
+    scan, _ = RepoScan.objects.get_or_create(
+        repository=repository,
+        defaults={
+            "application_id": repository.application_id,
+            "organization_id": repository.application.organization_id,
+        },
+    )
+    return scan
+
+
+def repositories_removed(ids):
+    """What was found in a repository that is no longer listed stays on record, as gone."""
+    AIUse.objects.filter(repository__in=ids, removed_at__isnull=True).update(removed_at=timezone.now())
+
+
+def repositories_changed(ids):
+    """A new address or folder: read it from scratch at the next check."""
+    RepoScan.objects.filter(repository__in=ids).update(commit="", started_at=None)
+
+
 def claim_next():
-    """The next application due for a scan, marked as running, or None."""
+    """The next repository due for a scan, marked as running, or None."""
     now = timezone.now()
     due = now - timedelta(hours=settings.AI_SCAN_INTERVAL_HOURS)
     free = ~Q(status=RepoScan.Status.RUNNING) | Q(started_at__lt=now - STALE)
-    for application in scannable().filter(scan__isnull=True):
-        RepoScan.objects.get_or_create(application=application, organization_id=application.organization_id)
+    for repository in scannable().filter(scan__isnull=True).select_related("application"):
+        queue(repository)
     candidates = RepoScan.objects.filter(
         free, Q(requested_at__isnull=False) | Q(started_at__isnull=True) | Q(started_at__lt=due),
-        application__in=scannable(),
+        repository__in=scannable(),
     ).order_by("requested_at", "started_at")
     for scan in candidates:
         # The filter on the update means only one worker can take it.
         if RepoScan.objects.filter(free, pk=scan.pk, started_at=scan.started_at).update(
             status=RepoScan.Status.RUNNING, started_at=now
         ):
-            return RepoScan.objects.select_related("application__organization").get(pk=scan.pk)
+            return RepoScan.objects.select_related(
+                "application__organization", "repository__application"
+            ).get(pk=scan.pk)
     return None
 
 
@@ -70,24 +93,25 @@ def _digest(use_cases):
 
 
 def run(scan, client=None):
-    """Scan one claimed application. Failures are recorded on the scan, not raised."""
-    application = scan.application
+    """Scan one claimed repository. Failures are recorded on the scan, not raised."""
+    application, repository = scan.application, scan.repository
+    label = f"{application.name} [{repository.name}]"
     requested = scan.requested_at
 
     def progress(text):
-        log.info("%s: %s", application.name, text)
+        log.info("%s: %s", label, text)
         # Shows the scan is still alive, so another worker doesn't take it over.
         scan.started_at = timezone.now()
         RepoScan.objects.filter(pk=scan.pk).update(started_at=scan.started_at)
 
     try:
         progress("reading the repository")
-        with open_repo(application) as (repo, problem):
+        with open_repo(repository) as (repo, problem):
             progress(f"{len(repo.files)} files at commit {repo.commit[:8]} from the {repo.source} copy")
             unchanged = repo.commit == scan.commit and scan.complete and requested is None
             found = None
             if not unchanged:
-                current = AIUse.objects.filter(application=application, removed_at__isnull=True)
+                current = AIUse.objects.filter(repository=repository, removed_at__isnull=True)
                 previous = [
                     {"id": u.pk, "name": u.name, "purpose": u.purpose, "files": u.files} for u in current
                 ]
@@ -102,13 +126,15 @@ def run(scan, client=None):
         # Stopped by hand: put it back, so the next run picks it up at once.
         status = RepoScan.Status.OK if scan.scanned_at else RepoScan.Status.WAITING
         RepoScan.objects.filter(pk=scan.pk).update(status=status, started_at=None)
-        log.info("%s: scan stopped before it finished; nothing more was saved", application.name)
+        log.info("%s: scan stopped before it finished; nothing more was saved", label)
         raise
     except (RepoError, agent.AgentError) as error:
         scan.status, scan.error = RepoScan.Status.FAILED, str(error)[:1000]
     except Exception:
-        log.exception("Scan of application %s failed", application.pk)
+        log.exception("Scan of repository %s failed", repository.pk)
         scan.status, scan.error = RepoScan.Status.FAILED, "Something went wrong during the scan."
+    if not RepoScan.objects.filter(pk=scan.pk).exists():
+        return  # the repository was removed while it was being scanned
     scan.finished_at = timezone.now()
     scan.save()
     # Keep a request made while this scan was running.
@@ -118,10 +144,11 @@ def run(scan, client=None):
 @transaction.atomic
 def _save_uses(scan, repo, found):
     application, now = scan.application, timezone.now()
-    current = {u.pk: u for u in AIUse.objects.filter(application=application, removed_at__isnull=True)}
+    current = {u.pk: u for u in AIUse.objects.filter(repository=scan.repository_id, removed_at__isnull=True)}
     for item in found["uses"]:
         use = current.pop(item["previous_id"], None) or AIUse(
-            application=application, organization_id=application.organization_id
+            application=application, repository_id=scan.repository_id,
+            organization_id=application.organization_id,
         )
         use.name, use.vendor, use.model = item["name"][:200], item["vendor"][:200], item["model"][:200]
         use.purpose, use.prompt = item["purpose"], item["prompt"][:20000]
@@ -141,7 +168,7 @@ def _compare(scan, client, force):
     digest = _digest(use_cases)
     if not force and digest == scan.approvals_digest:
         return
-    uses = list(AIUse.objects.filter(application=application, removed_at__isnull=True))
+    uses = list(AIUse.objects.filter(repository=scan.repository_id, removed_at__isnull=True))
     matches = agent.match(
         [{"id": u.pk, "name": u.name, "purpose": u.purpose, "vendor": u.vendor, "model": u.model} for u in uses],
         use_cases, client,
@@ -155,7 +182,8 @@ def _compare(scan, client, force):
         unapproved = [u.name for u in uses if not u.proposal_id]
         record(
             None, "register.compared",
-            f"AI register for {application}: {len(uses)} uses of AI, {len(unapproved)} shadow AI",
+            f"AI register for {application} [{scan.repository.name}]: {len(uses)} uses of AI, "
+            f"{len(unapproved)} shadow AI",
             actor=None, target=application, organization=application.organization,
             changes={"shadow_ai": {"from": None, "to": unapproved}} if unapproved else {},
         )
@@ -164,11 +192,11 @@ def _compare(scan, client, force):
 
 def _report(scan):
     """Say in the worker's output what came of a scan."""
-    name = scan.application.name
+    name = f"{scan.application.name} [{scan.repository.name}]"
     if scan.status == RepoScan.Status.FAILED:
         log.info("%s: scan FAILED. %s", name, scan.error)
         return
-    uses = AIUse.objects.filter(application=scan.application_id, removed_at__isnull=True).select_related("proposal")
+    uses = AIUse.objects.filter(repository=scan.repository_id, removed_at__isnull=True).select_related("proposal")
     log.info(
         "%s: scan finished%s. %s use(s) of AI in the register.",
         name, "" if scan.complete else " (INCOMPLETE: not everything was read)", len(uses),

@@ -4,7 +4,7 @@ ORGANIZATION = "accounts.Organization"
 
 
 class RepoScan(models.Model):
-    """Where scanning an application's repository stands."""
+    """Where scanning one of an application's repositories stands."""
 
     class Status(models.TextChoices):
         WAITING = "waiting", "Not scanned yet"
@@ -13,7 +13,8 @@ class RepoScan(models.Model):
         FAILED = "failed", "Scan failed"
 
     organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
-    application = models.OneToOneField("proposals.Application", on_delete=models.CASCADE, related_name="scan")
+    application = models.ForeignKey("proposals.Application", on_delete=models.CASCADE, related_name="scans")
+    repository = models.OneToOneField("proposals.Repository", on_delete=models.CASCADE, related_name="scan")
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.WAITING)
     requested_at = models.DateTimeField(null=True)  # someone pressed "Scan now"
     started_at = models.DateTimeField(null=True)
@@ -38,6 +39,9 @@ class AIUse(models.Model):
 
     organization = models.ForeignKey(ORGANIZATION, on_delete=models.PROTECT, related_name="+")
     application = models.ForeignKey("proposals.Application", on_delete=models.CASCADE, related_name="ai_uses")
+    repository = models.ForeignKey(  # where it was found; empty once that repository is removed
+        "proposals.Repository", null=True, on_delete=models.SET_NULL, related_name="ai_uses"
+    )
     name = models.CharField(max_length=200)
     purpose = models.TextField()
     vendor = models.CharField(max_length=200, blank=True)

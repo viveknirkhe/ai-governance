@@ -174,12 +174,12 @@ def _local(path):
 
 
 @contextmanager
-def open_repo(application):
-    """The application's repository: the remote if it can be reached, otherwise the local clone.
+def open_repo(repository):
+    """One of an application's repositories: the remote if it can be reached, otherwise the local clone.
 
     Yields (repo, problem), where problem says why the remote wasn't used.
     """
-    url, path = application.source_repo_url.strip(), application.local_repo_path.strip()
+    url, path = repository.url.strip(), repository.local_path.strip()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         repo, problem = None, ""
         if url:
@@ -194,7 +194,7 @@ def open_repo(application):
             except RepoError as error:
                 problem = f"The repository address couldn't be read: {error}"
         if repo is None and path:
-            refused = local_path_problem(path, application.organization_id)
+            refused = local_path_problem(path, repository.application.organization_id)
             if refused:
                 raise RepoError(" ".join(filter(None, [problem, refused])))
             try:

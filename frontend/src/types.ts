@@ -58,15 +58,24 @@ export interface Lookup {
   name: string;
   is_active: boolean;
 }
+export interface Repository {
+  id: number;
+  url: string;
+  /** A clone on the server, read when the address is missing or unreachable. */
+  local_path: string;
+}
+export type Environment = "development" | "test" | "production";
+export interface Deployment {
+  id: number;
+  environment: Environment;
+  url: string;
+}
 export interface Application extends Lookup {
   kind: "application" | "system" | "service";
   description: string;
-  /** Compliance tools check this code, and monitor this deployment. */
-  source_repo_url: string;
-  /** A clone on the server, read when the address is missing or unreachable. */
-  local_repo_path: string;
-  test_deployment_url: string;
-  deployment_url: string;
+  /** Compliance tools check this code, and monitor these deployments. */
+  repositories: Repository[];
+  deployments: Deployment[];
   is_verified: boolean;
   created_by_name: string | null;
   proposal_count: number;
@@ -191,9 +200,9 @@ export interface Proposal extends ProposalRow, ContentLevels {
     id: number; stage: DeliveryStage; user: number; user_name: string; reference: string; note: string; created_at: string;
   }[];
   next_stage: DeliveryStage | null;
-  application_repo: string | null;
-  application_test_url: string | null;
-  application_deployment_url: string | null;
+  application_repos: string[];
+  application_test_urls: string[];
+  application_deployment_urls: string[];
   my_role: Role | null;
   waiting_for: string[];
   can: Record<
@@ -288,7 +297,12 @@ export interface RegisterRow {
   id: number;
   name: string;
   is_verified: boolean;
-  has_repository: boolean;
+  repositories: RegisterRepository[];
+}
+export interface RegisterRepository {
+  id: number;
+  name: string;
+  location: string;
   scan: RepoScan | null;
   uses: AIUse[];
 }
